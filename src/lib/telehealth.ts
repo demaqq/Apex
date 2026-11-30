@@ -125,6 +125,11 @@ export function videoCatalogue(departments: Department[], staff: StaffMember[]) 
   return TELE_CATEGORIES.map((category) => ({ ...category, items: entries.filter((entry) => entry.specialty.category === category.id) })).filter((group) => group.items.length)
 }
 
+/* ---------- Cancellation and refunds ---------- */
+
+/** Patients get a full refund if they cancel the on-demand queue, or more than 2 hours before a booked visit. */
+export const isRefundable = (apt: Pick<Appointment, 'onDemand' | 'startsAt'>, now = Date.now()) => Boolean(apt.onDemand) || Date.parse(apt.startsAt) - now > 2 * 3_600_000
+
 /* ---------- Clinicians, slots, queue ---------- */
 
 /** Approved, active doctors (any grade above intern) whom patients can book. */

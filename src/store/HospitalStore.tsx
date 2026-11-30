@@ -11,7 +11,7 @@ import { chainEvent, clearFailures, clearSessionStart, DEFAULT_SECURITY, markSes
 import { PRINTOUT } from '../lib/diagnostics'
 import { makeJoinCode } from '../lib/telecall'
 import { appLink, loadIntegrations, sendTemplateSms, type SmsTemplate } from '../lib/integrations'
-import { dueReminders, IN_HOUSE, MESSAGE_SERVICE, paymentReference, pharmacyName, priceOf, reminderText, serviceFor, visitInvoice } from '../lib/telehealth'
+import { dueReminders, isRefundable, IN_HOUSE, MESSAGE_SERVICE, paymentReference, pharmacyName, priceOf, reminderText, serviceFor, visitInvoice } from '../lib/telehealth'
 import { DEFAULT_PRICES, estimateBill, isOn, moduleForRole, MODULES } from '../lib/modules'
 import { setReceptionGate } from '../lib/clinical'
 import { canAdvanceOrder, orderStage, patientNews2, stagesFor, statusForStage } from '../lib/clinical'
@@ -172,7 +172,7 @@ interface HospitalContextValue {
   setVisitPharmacy: (id: string, pharmacy: string) => void
   claimOnDemand: (id: string) => void
   sendVisitReminder: (id: string, auto?: boolean) => void
-  openThread: (input: { patientId: string; department: DepartmentId; subject: string; text: string; photos: string[]; payer: VisitPayer; insurer?: string; confidential?: boolean; gateway?: Gateway }) => string | null
+  openThread: (input: ThreadInput) => string | null
   sendTestSms: (phone: string) => Promise<boolean>
   patientMessage: (threadId: string, text: string, photos: string[]) => void
   replyThread: (threadId: string, text: string, close: boolean) => void
@@ -275,6 +275,9 @@ export interface VideoVisitRequest {
   /** Set when the patient paid online: the payment was verified with the provider first. */
   gateway?: Gateway
 }
+
+/** A secure message as the patient sends it (before the thread exists). */
+export interface ThreadInput { patientId: string; department: DepartmentId; subject: string; text: string; photos: string[]; payer: VisitPayer; insurer?: string; confidential?: boolean; gateway?: Gateway }
 
 export interface Gateway { reference: string; provider: string; amount: number; method?: string; currency?: string }
 
@@ -990,7 +993,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       const apt = previous.appointments.find((item) => item.id === id)
       if (!apt || apt.status === 'Completed' || apt.status === 'Cancelled') return null
       // Full refund when cancelled by the clinic, or by the patient more than 2 hours before (always for the on-demand queue).
-      const refund = Boolean(apt.payment) && (by === 'Staff' || apt.onDemand || Date.parse(apt.startsAt) - Date.now() > 2 * 3_600_000)
+      const refund = Boolean(apt.payment) && (by === 'Staff' || isRefundable(apt))
       return {
         next: {
           ...previous,
@@ -1002,7 +1005,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
     })
     const apt = stateRef.current.appointments.find((item) => item.id === id)
     if (apt && apt.status !== 'Completed' && apt.status !== 'Cancelled') {
-      const refund = Boolean(apt.payment) && (by === 'Staff' || apt.onDemand || Date.parse(apt.startsAt) - Date.now() > 2 * 3_600_000)
+      const refund = Boolean(apt.payment) && (by === 'Staff' || isRefundable(apt))
       smsNotify(apt.patientId, 'cancelled', { code: apt.joinCode ?? id, refund: refund ? `A full refund of ${apt.payment!.amount} is on its way.` : 'This late cancellation is not refundable.' }, id)
     }
     notify(by === 'Patient' ? 'Visit cancelled' : 'Visit cancelled and refunded', 'info')
@@ -1063,7 +1066,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
     return () => window.clearInterval(timer)
   }, [sendVisitReminder, currentRole])
 
-  const openThread = useCallback((input: { patientId: string; department: DepartmentId; subject: string; text: string; photos: string[]; payer: VisitPayer; insurer?: string; confidential?: boolean; gateway?: Gateway }) => {
+  const openThread = useCallback((input: ThreadInput) => {
     const current = stateRef.current
     const patient = current.patients.find((item) => item.id === input.patientId)
     if (!patient || input.text.trim().length < 5 || input.subject.trim().length < 3) return null

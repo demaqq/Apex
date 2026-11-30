@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link, useParams, useSearchParams } from 'react-router-dom'
+import { Link, useParams } from 'react-router-dom'
 import { Camera, Mic, MicOff, PhoneOff, Send, ShieldCheck, Video, VideoOff } from 'lucide-react'
 import { Brand, Button } from '../components/ui'
 import { openMedia, TeleCall, type ChatLine } from '../lib/telecall'
@@ -9,10 +9,10 @@ import { useHospital } from '../store/HospitalStore'
 /** Public page for patients: join a video consultation with a visit code. No account, nothing stored on this device. */
 export default function JoinVisit() {
   const { code: fromLink } = useParams()
-  const [search] = useSearchParams()
   const { state } = useHospital()
   const [code, setCode] = useState((fromLink ?? '').toUpperCase())
-  const [name, setName] = useState(search.get('name') ?? '')
+  // The portal passes the name through session storage (not the address bar) so it stays out of history.
+  const [name, setName] = useState(() => { try { return sessionStorage.getItem('careos-join-name') ?? '' } catch { return '' } })
   const [consent, setConsent] = useState(false)
   const [error, setError] = useState('')
   const [stage, setStage] = useState<'form' | 'waiting' | 'connecting' | 'connected' | 'ended'>('form')

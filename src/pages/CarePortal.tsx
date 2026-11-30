@@ -4,37 +4,54 @@ import { AlertTriangle, CalendarClock, CalendarPlus, Camera, CheckCircle2, Clipb
 import { Brand, Button, Chip, DepartmentIcon } from '../components/ui'
 import { downloadHtml, printHtml } from '../lib/diagnostics'
 import { formatCurrency, formatDateTime, relativeTime } from '../lib/format'
-import { avsHtml, downscalePhoto, estimatedWait, FREQUENCY, freeSlots, GAD7, onDemandQueue, PAYERS, PHQ9, pharmacies, pharmacyName, priceOf, selfHarmFlag, serviceFor, TELE_CATEGORIES, videoCatalogue } from '../lib/telehealth'
-import { useHospital, type VideoVisitRequest } from '../store/HospitalStore'
+import { avsHtml, downscalePhoto, estimatedWait, FREQUENCY, freeSlots, GAD7, isRefundable, onDemandQueue, PAYERS, PHQ9, pharmacies, pharmacyName, priceOf, selfHarmFlag, serviceFor, TELE_CATEGORIES, videoCatalogue } from '../lib/telehealth'
+import { useHospital, type ThreadInput, type VideoVisitRequest } from '../store/HospitalStore'
 import { alreadyProcessed, clearPending, clearReturnParams, markProcessed, PROVIDER_NAME, readPending, returnParams, savePending, startCheckout, useIntegrations, verifyCheckout, type Integrations } from '../lib/integrations'
 import type { Appointment, DepartmentId, Patient, TeleIntake, TeleService, VisitPayer } from '../types'
 
 const SESSION = 'careos-portal-patient'
 
-type ThreadDraft = { patientId: string; department: DepartmentId; subject: string; text: string; photos: string[]; payer: VisitPayer; insurer?: string; confidential?: boolean }
 type View = 'home' | 'now' | 'book' | 'visits' | 'messages'
 const GP_DEPARTMENT: DepartmentId = 'internal-medicine'
 
+const TRIES = 'careos-portal-tries'
+const JOIN_NAME = 'careos-join-name'
+const MAX_TRIES = 5
+
 const readSession = () => { try { return sessionStorage.getItem(SESSION) } catch { return null } }
 const writeSession = (id: string | null) => { try { if (id) sessionStorage.setItem(SESSION, id); else sessionStorage.removeItem(SESSION) } catch { /* private mode */ } }
+/** Failed sign-in attempts survive a page refresh, so refreshing cannot reset the lockout. */
+const readTries = () => { try { return Number(sessionStorage.getItem(TRIES)) || 0 } catch { return 0 } }
+const writeTries = (count: number) => { try { if (count) sessionStorage.setItem(TRIES, String(count)); else sessionStorage.removeItem(TRIES) } catch { /* private mode */ } }
+
+/** Opens the video room. The name is passed in session storage, not the address bar, so it stays out of history and logs. */
+function enterRoom(navigate: (to: string) => void, code: string | undefined, name: string) {
+  try { sessionStorage.setItem(JOIN_NAME, name) } catch { /* private mode */ }
+  navigate(`/join/${code ?? ''}`)
+}
+
+/** Initial payment details for a patient, shared by the booking form and the message form. */
+const defaultPayment = (patient: Patient): PaymentDetails => ({ payer: 'Mobile money', card: '', expiry: '', cvc: '', wallet: 'telebirr', walletPhone: patient.phone ?? '', insurer: patient.insurance && patient.insurance !== 'Self-pay' ? patient.insurance : '', member: '', employer: '', employee: '' })
+
+/** True when every question in a questionnaire has an answer (a sparse array can look full, so count real answers). */
+const answeredAll = (values: number[] | undefined, questions: number) => Array.from({ length: questions }, (_, index) => values?.[index]).every((value) => typeof value === 'number')
 
 /** Patient portal: see a doctor now, book a video visit, pay, fill in the intake, read after-visit summaries and message the clinic. */
 export default function CarePortal() {
-  const { state } = useHospital()
+  const { state, requestVideoVisit, openThread } = useHospital()
   const [patientId, setPatientId] = useState<string | null>(readSession)
   const [view, setView] = useState<View>('home')
   const [preset, setPreset] = useState<Preset | null>(null)
   const patient = state.patients.find((item) => item.id === patientId)
   const signIn = (id: string) => { writeSession(id); setPatientId(id); setView('home') }
   const signOut = () => { writeSession(null); setPatientId(null) }
-  const { requestVideoVisit, openThread } = useHospital()
   const [returned, setReturned] = useState<{ receipt?: { id: string; reference: string; amount: number }; notice?: { tone: 'ok' | 'warn'; text: string; retry?: boolean } } | null>(null)
 
   // Back from the payment provider: verify with the server first, then book (once per payment reference).
   const settle = async () => {
     const { paid, session, cancelled } = returnParams()
     if (!paid) return
-    const pending = readPending<VideoVisitRequest | ThreadDraft>()
+    const pending = readPending<VideoVisitRequest | ThreadInput>()
     if (cancelled) { clearPending(); clearReturnParams(); setReturned({ notice: { tone: 'warn', text: 'Payment cancelled — nothing was charged. You can try again.' } }); return }
     if (alreadyProcessed(paid)) { clearReturnParams(); return }
     if (!pending || pending.reference !== paid) { clearReturnParams(); setReturned({ notice: { tone: 'warn', text: `We could not match payment ${paid} on this device. If you were charged, contact the clinic with this reference.` } }); return }
@@ -49,7 +66,7 @@ export default function CarePortal() {
         const booked = requestVideoVisit({ ...(pending.payload as VideoVisitRequest), gateway })
         setReturned(booked ? { receipt: { id: booked.id, reference: paid, amount: result.amount } } : { notice: { tone: 'warn', text: `Paid (reference ${paid}) but the time is no longer free. The clinic will contact you to rebook or refund.` } })
       } else {
-        openThread({ ...(pending.payload as ThreadDraft), gateway })
+        openThread({ ...(pending.payload as ThreadInput), gateway })
         setView('messages'); setReturned({ notice: { tone: 'ok', text: `Paid ${result.amount.toFixed(2)} ${result.currency} — your message has been sent.` } })
       }
     } catch (error) {
@@ -91,16 +108,17 @@ function PortalSignIn({ onSignIn }: { onSignIn: (id: string) => void }) {
   const [mode, setMode] = useState<'sign-in' | 'register'>('sign-in')
   const [mrn, setMrn] = useState('')
   const [digits, setDigits] = useState('')
-  const [tries, setTries] = useState(0)
+  const [tries, setTries] = useState(readTries)
   const [error, setError] = useState('')
   const [form, setForm] = useState({ name: '', age: '', sex: 'Female' as Patient['sex'], phone: '', email: '' })
   const [created, setCreated] = useState<{ id: string; mrn: string } | null>(null)
 
   const verify = () => {
-    if (tries >= 5) { setError('Too many attempts. Please call the clinic to confirm your details.'); return }
+    if (tries >= MAX_TRIES) { setError('Too many attempts. Please call the clinic to confirm your details.'); return }
     const found = state.patients.find((item) => item.mrn.toUpperCase() === mrn.trim().toUpperCase())
     const last = (found?.phone ?? '').replace(/\D/g, '').slice(-4)
-    if (!found || last.length < 4 || last !== digits.trim()) { setTries(tries + 1); setError('Those details do not match our records. Check the number on your card and the last 4 digits of your phone.'); return }
+    if (!found || last.length < 4 || last !== digits.trim()) { const next = tries + 1; setTries(next); writeTries(next); setError('Those details do not match our records. Check the number on your card and the last 4 digits of your phone.'); return }
+    writeTries(0)
     onSignIn(found.id)
   }
   const register = () => {
@@ -199,7 +217,7 @@ function VisitWizard({ patient, onDemand, preset, onDone }: { patient: Patient; 
   const [sms, setSms] = useState(true)
   const [email, setEmail] = useState(Boolean(patient.email))
   const [emailAddress, setEmailAddress] = useState(patient.email ?? '')
-  const [payment, setPayment] = useState<PaymentDetails>({ payer: 'Mobile money', card: '', expiry: '', cvc: '', wallet: 'telebirr', walletPhone: patient.phone ?? '', insurer: patient.insurance && patient.insurance !== 'Self-pay' ? patient.insurance : '', member: '', employer: '', employee: '' })
+  const [payment, setPayment] = useState<PaymentDetails>(() => defaultPayment(patient))
   const [agree, setAgree] = useState(false)
   const [error, setError] = useState('')
   const [done, setDone] = useState<{ id: string; reference: string; amount: number } | null>(null)
@@ -229,7 +247,7 @@ function VisitWizard({ patient, onDemand, preset, onDone }: { patient: Patient; 
     }
     if (step === 1) {
       if (intake.symptoms.trim().length < 5) return 'Describe your symptoms or what you would like help with.'
-      if (screeningNeeded && ((intake.phq9 ?? []).length < 9 || (intake.gad7 ?? []).length < 7 || [...(intake.phq9 ?? []), ...(intake.gad7 ?? [])].some((value) => value === undefined))) return 'Please answer every question in both short questionnaires.'
+      if (screeningNeeded && !(answeredAll(intake.phq9, PHQ9.length) && answeredAll(intake.gad7, GAD7.length))) return 'Please answer every question in both short questionnaires.'
     }
     if (step === 2 && email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailAddress)) return 'Check the email address for reminders.'
     if (step === 3) { const problem = online ? '' : paymentProblem(payment); if (problem) return problem; if (!agree) return 'Please agree to the video consultation terms.' }
@@ -415,7 +433,7 @@ function PaymentFields({ value, onChange, live }: { value: PaymentDetails; onCha
       <label className="form-field"><span>Employer</span><input value={value.employer} onChange={(event) => set({ employer: event.target.value })} aria-label="Employer" /></label>
       <label className="form-field"><span>Employee number</span><input value={value.employee} onChange={(event) => set({ employee: event.target.value })} aria-label="Employee number" /></label>
     </div>}
-    {!online && <p className="record-hint"><ShieldCheck size={13} /> {value.payer === 'Card' ? 'Card details go to the payment processor and are never stored by the hospital.' : value.payer === 'Mobile money' ? 'You will get a prompt on your phone to approve the payment.' : 'We send the claim to your payer; you pay nothing now if it is approved.'}</p>}
+    {!online && <p className="record-hint"><ShieldCheck size={13} /> {live === null && (value.payer === 'Card' || value.payer === 'Mobile money') ? 'Demo mode: these details are not sent anywhere and nothing is charged.' : value.payer === 'Card' ? 'Card details are sent only to the payment provider, never stored by the hospital.' : value.payer === 'Mobile money' ? 'You will get a prompt on your phone to approve the payment.' : 'We send the claim to your payer; you pay nothing now if it is approved.'}</p>}
   </>
 }
 
@@ -448,9 +466,10 @@ function QueueStatus({ apt }: { apt: Appointment }) {
   const queue = onDemandQueue(state.appointments)
   const position = queue.findIndex((item) => item.id === apt.id)
   const patient = state.patients.find((item) => item.id === apt.patientId)
-  if (apt.clinician) return <div className="portal-ready" role="status"><Video size={18} /><div><b>{apt.clinician} is ready for you</b><span>Join the video room now.</span></div><Button icon={Video} onClick={() => navigate(`/join/${apt.joinCode}?name=${encodeURIComponent(patient?.name ?? '')}`)}>Join now</Button></div>
+  const name = patient?.name ?? ''
+  if (apt.clinician) return <div className="portal-ready" role="status"><Video size={18} /><div><b>{apt.clinician} is ready for you</b><span>Join the video room now.</span></div><Button icon={Video} onClick={() => enterRoom(navigate, apt.joinCode, name)}>Join now</Button></div>
   return (
-    <div className="portal-queue-hint" role="status"><Timer size={18} /><div><b>You are number {position + 1} in the queue</b><span>About {estimatedWait(Math.max(0, position), state.staff)} minutes. You can wait in the video room so the doctor can bring you straight in.</span></div><Button size="sm" icon={Video} onClick={() => navigate(`/join/${apt.joinCode}?name=${encodeURIComponent(patient?.name ?? '')}`)}>Wait in the video room</Button></div>
+    <div className="portal-queue-hint" role="status"><Timer size={18} /><div><b>{position >= 0 ? `You are number ${position + 1} in the queue` : 'You are in the queue'}</b><span>About {estimatedWait(Math.max(0, position), state.staff)} minutes. You can wait in the video room so the doctor can bring you straight in.</span></div><Button size="sm" icon={Video} onClick={() => enterRoom(navigate, apt.joinCode, name)}>Wait in the video room</Button></div>
   )
 }
 
@@ -464,7 +483,7 @@ function MyVisits({ patient, onFollowUp }: { patient: Patient; onFollowUp: (apt:
   const past = mine.filter((item) => item.status === 'Completed' || item.status === 'Cancelled').sort((a, b) => b.startsAt.localeCompare(a.startsAt))
   const places = pharmacies(state.network, state.connections, state.settings.name)
   const [confirming, setConfirming] = useState<string | null>(null)
-  const join = (apt: Appointment) => navigate(`/join/${apt.joinCode}?name=${encodeURIComponent(patient.name)}`)
+  const join = (apt: Appointment) => enterRoom(navigate, apt.joinCode, patient.name)
   const open = (apt: Appointment) => apt.status === 'In progress' || apt.onDemand || Date.parse(apt.startsAt) - Date.now() <= 10 * 60_000
 
   return (
@@ -472,7 +491,7 @@ function MyVisits({ patient, onFollowUp }: { patient: Patient; onFollowUp: (apt:
       <h2>Upcoming</h2>
       {upcoming.length === 0 && <p className="record-hint">No upcoming visits.</p>}
       {upcoming.map((apt) => {
-        const refundable = apt.onDemand || Date.parse(apt.startsAt) - Date.now() > 2 * 3_600_000
+        const refundable = isRefundable(apt)
         return (
           <article key={apt.id} className="portal-visit">
             <header><div><b>{apt.onDemand && !apt.clinician ? 'On-demand · next available doctor' : `${formatDateTime(apt.startsAt)} · ${apt.clinician}`}</b><small>{apt.service ?? 'Video visit'} · {apt.reason} · code <span className="mono">{apt.joinCode}</span></small></div>{apt.status === 'In progress' ? <Chip tone="accent">Doctor is in the room</Chip> : apt.onDemand && !apt.clinician ? <Chip tone="warning">In the queue</Chip> : <Chip tone="neutral">{relativeTime(apt.startsAt)}</Chip>}</header>
@@ -534,10 +553,11 @@ function PastVisit({ apt, patient, onFollowUp }: { apt: Appointment; patient: Pa
 function Messages({ patient }: { patient: Patient }) {
   const { state, openThread, patientMessage } = useHospital()
   const threads = state.messageThreads.filter((item) => item.patientId === patient.id).sort((a, b) => b.openedAt.localeCompare(a.openedAt))
-  const [openId, setOpenId] = useState<string | null>(threads[0]?.id ?? null)
+  const [chosenId, setOpenId] = useState<string | null>(null)
+  const openId = chosenId ?? threads[0]?.id ?? null
   const [composing, setComposing] = useState(threads.length === 0)
   const [form, setForm] = useState({ department: GP_DEPARTMENT as DepartmentId, subject: '', text: '', photos: [] as string[], confidential: false })
-  const [payment, setPayment] = useState<PaymentDetails>({ payer: 'Mobile money', card: '', expiry: '', cvc: '', wallet: 'telebirr', walletPhone: patient.phone ?? '', insurer: patient.insurance && patient.insurance !== 'Self-pay' ? patient.insurance : '', member: '', employer: '', employee: '' })
+  const [payment, setPayment] = useState<PaymentDetails>(() => defaultPayment(patient))
   const [reply, setReply] = useState('')
   const [error, setError] = useState('')
   const live = useIntegrations()
@@ -546,13 +566,12 @@ function Messages({ patient }: { patient: Patient }) {
   const amountText = online && live?.payments ? `${(live.prices['SV-17'] ?? fee.price).toFixed(2)} ${live.payments.currency}` : formatCurrency(fee.price)
   const [redirecting, setRedirecting] = useState(false)
   const thread = threads.find((item) => item.id === openId)
-  useEffect(() => { if (!openId && threads[0]) setOpenId(threads[0].id) }, [openId, threads])
 
   const send = async () => {
     if (form.subject.trim().length < 3) { setError('Add a short subject.'); return }
     if (form.text.trim().length < 5) { setError('Write your question.'); return }
     const problem = online ? '' : paymentProblem(payment); if (problem) { setError(problem); return }
-    const draft: ThreadDraft = { patientId: patient.id, department: form.department, subject: form.subject, text: form.text, photos: form.photos, payer: payment.payer, insurer: payment.payer === 'Insurance' ? payment.insurer : payment.payer === 'Corporate plan' ? payment.employer : undefined, confidential: form.confidential }
+    const draft: ThreadInput = { patientId: patient.id, department: form.department, subject: form.subject, text: form.text, photos: form.photos, payer: payment.payer, insurer: payment.payer === 'Insurance' ? payment.insurer : payment.payer === 'Corporate plan' ? payment.employer : undefined, confidential: form.confidential }
     if (online) {
       setRedirecting(true)
       try {
