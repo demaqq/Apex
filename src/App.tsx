@@ -1,9 +1,10 @@
-import { lazy } from 'react'
+import { lazy, Suspense } from 'react'
 import { BrowserRouter, HashRouter, Navigate, Route, Routes } from 'react-router-dom'
 
 // Static hosts without server-side routing (e.g. a shared preview) build with VITE_HASH_ROUTER=1.
 const Router = import.meta.env.VITE_HASH_ROUTER ? HashRouter : BrowserRouter
 import { HospitalProvider } from './store/HospitalStore'
+import { SecurityGuard } from './components/SecurityGuard'
 import AppShell from './components/AppShell'
 import Dashboard from './pages/Dashboard'
 import Login from './pages/Login'
@@ -45,6 +46,9 @@ const Review = lazy(() => import('./pages/Review'))
 const Admin = lazy(() => import('./pages/Admin'))
 const Platform = lazy(() => import('./pages/Platform'))
 const Teaching = lazy(() => import('./pages/Teaching'))
+const Telemedicine = lazy(() => import('./pages/Telemedicine'))
+const JoinVisit = lazy(() => import('./pages/JoinVisit'))
+const CarePortal = lazy(() => import('./pages/CarePortal'))
 const SpecialtyDashboard = lazy(() => import('./pages/SpecialtyDashboard'))
 
 export default function App() {
@@ -53,7 +57,12 @@ export default function App() {
       <Router>
         <Routes>
           <Route path="/login" element={<Login />} />
-          <Route element={<AppShell />}>
+          {/* Patients join video visits without an account. */}
+          <Route path="/join" element={<Suspense fallback={null}><JoinVisit /></Suspense>} />
+          <Route path="/join/:code" element={<Suspense fallback={null}><JoinVisit /></Suspense>} />
+          {/* Patient portal: on-demand and booked video visits, payment, summaries, messages. */}
+          <Route path="/care" element={<Suspense fallback={null}><CarePortal /></Suspense>} />
+          <Route element={<SecurityGuard><AppShell /></SecurityGuard>}>
             <Route index element={<HomeRedirect />} />
             <Route path="/dashboard" element={<Dashboard />} />
             <Route path="/triage" element={<TriageBoard />} />
@@ -81,6 +90,7 @@ export default function App() {
             <Route path="/admin" element={<Admin />} />
             <Route path="/platform" element={<Platform />} />
             <Route path="/teaching" element={<Teaching />} />
+            <Route path="/telemedicine" element={<Telemedicine />} />
             <Route path="/specialty" element={<SpecialtyDashboard />} />
             <Route path="*" element={<NotFound />} />
           </Route>
