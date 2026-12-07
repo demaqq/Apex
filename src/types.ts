@@ -594,6 +594,9 @@ export interface VisitPayment {
   invoiceId: string
   reference: string
   insurer?: string
+  /** Cancelled and owed back to the patient (set when the visit is cancelled). */
+  refundDueAt?: string
+  /** When staff confirmed the money went back. Until then the refund is only due. */
   refundedAt?: string
   /** Paid through an online gateway (verified with the provider before booking). */
   provider?: string

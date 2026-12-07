@@ -15,10 +15,12 @@ export function config() {
   const chapaKey = env('CHAPA_SECRET_KEY')
   const stripeKey = env('STRIPE_SECRET_KEY')
   const chosenPayment = env('PAYMENT_PROVIDER').toLowerCase()
+  // The stand-in checkout never takes effect in a production deployment, whatever PAYMENT_PROVIDER says.
+  const production = env('VERCEL_ENV') === 'production' || env('NODE_ENV') === 'production'
   const payment: PaymentProvider | null =
     chosenPayment === 'chapa' && chapaKey ? 'chapa'
       : chosenPayment === 'stripe' && stripeKey ? 'stripe'
-        : chosenPayment === 'sandbox' ? 'sandbox'
+        : chosenPayment === 'sandbox' && !production ? 'sandbox'
           : !chosenPayment && chapaKey ? 'chapa'
             : !chosenPayment && stripeKey ? 'stripe'
               : null

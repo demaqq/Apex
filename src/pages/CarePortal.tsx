@@ -70,7 +70,7 @@ export default function CarePortal() {
         setView('messages'); setReturned({ notice: { tone: 'ok', text: `Paid ${result.amount.toFixed(2)} ${result.currency} — your message has been sent.` } })
       }
     } catch (error) {
-      setReturned({ notice: { tone: 'warn', text: error instanceof Error ? error.message : 'Could not check the payment.', retry: true } })
+      setReturned({ notice: { tone: 'warn', text: error instanceof Error ? error.message : 'We could not check your payment just now. Your card has not been charged twice; press Check again in a moment.', retry: true } })
     }
   }
   useEffect(() => { void settle() }, []) // eslint-disable-line react-hooks/exhaustive-deps
@@ -268,11 +268,11 @@ function VisitWizard({ patient, onDemand, preset, onDone }: { patient: Patient; 
         const checkout = await startCheckout(serviceId, { name: patient.name, phone: payment.payer === 'Mobile money' ? payment.walletPhone : patient.phone, email: patient.email })
         savePending({ kind: 'visit', reference: checkout.reference, provider: checkout.provider, amount: checkout.amount, patientId: patient.id, payload: request, at: new Date().toISOString() })
         window.location.assign(checkout.checkoutUrl)
-      } catch (failure) { setRedirecting(false); setError(failure instanceof Error ? failure.message : 'Could not start the payment.') }
+      } catch (failure) { setRedirecting(false); setError(failure instanceof Error ? failure.message : 'The payment page could not be opened. Nothing was charged. Please try again, or pay by another method.') }
       return
     }
     const result = requestVideoVisit(request)
-    if (!result) { setError('That could not be booked. Please choose another time.'); return }
+    if (!result) { setError('That time has just been taken, or the visit could not be saved. Choose another time below and try again. Nothing was charged.'); return }
     setDone(result)
   }
 
@@ -461,7 +461,7 @@ function Receipt({ appointmentId, reference, amount, onDone }: { appointmentId: 
 }
 
 function QueueStatus({ apt }: { apt: Appointment }) {
-  const { state } = useHospital()
+  const { state, cancelVideoVisit } = useHospital()
   const navigate = useNavigate()
   const queue = onDemandQueue(state.appointments)
   const position = queue.findIndex((item) => item.id === apt.id)
@@ -469,7 +469,7 @@ function QueueStatus({ apt }: { apt: Appointment }) {
   const name = patient?.name ?? ''
   if (apt.clinician) return <div className="portal-ready" role="status"><Video size={18} /><div><b>{apt.clinician} is ready for you</b><span>Join the video room now.</span></div><Button icon={Video} onClick={() => enterRoom(navigate, apt.joinCode, name)}>Join now</Button></div>
   return (
-    <div className="portal-queue-hint" role="status"><Timer size={18} /><div><b>{position >= 0 ? `You are number ${position + 1} in the queue` : 'You are in the queue'}</b><span>About {estimatedWait(Math.max(0, position), state.staff)} minutes. You can wait in the video room so the doctor can bring you straight in.</span></div><Button size="sm" icon={Video} onClick={() => enterRoom(navigate, apt.joinCode, name)}>Wait in the video room</Button></div>
+    <div className="portal-queue-hint" role="status"><Timer size={18} /><div><b>{position >= 0 ? `You are number ${position + 1} in the queue` : 'You are in the queue'}</b><span>About {estimatedWait(Math.max(0, position), state.staff)} minutes. Keep this page open, or wait in the video room so the doctor can bring you straight in.</span></div><Button size="sm" icon={Video} onClick={() => enterRoom(navigate, apt.joinCode, name)}>Wait in the video room</Button><Button size="sm" variant="ghost" onClick={() => cancelVideoVisit(apt.id, 'Patient')}>Leave the queue · full refund</Button></div>
   )
 }
 
@@ -525,7 +525,7 @@ function PastVisit({ apt, patient, onFollowUp }: { apt: Appointment; patient: Pa
   const html = () => avsHtml(apt, patient, state.settings.name)
   return (
     <article className="portal-visit">
-      <header><div><b>{formatDateTime(apt.startsAt)} · {apt.clinician || 'Video visit'}</b><small>{apt.service ?? 'Video visit'} · {apt.reason}</small></div>{apt.status === 'Cancelled' ? <Chip tone="neutral">Cancelled{apt.payment?.refundedAt ? ' · refunded' : ''}</Chip> : <Chip tone="success">Completed</Chip>}</header>
+      <header><div><b>{formatDateTime(apt.startsAt)} · {apt.clinician || 'Video visit'}</b><small>{apt.service ?? 'Video visit'} · {apt.reason}</small></div>{apt.status === 'Cancelled' ? <Chip tone="neutral">Cancelled{apt.payment?.refundedAt ? ' · refunded' : apt.payment?.refundDueAt ? ' · refund due' : ''}</Chip> : <Chip tone="success">Completed</Chip>}</header>
       {s && <div className="portal-avs">
         <span className="detail-heading"><ClipboardList size={13} /> After-visit summary</span>
         <p><b>Diagnosis:</b> {s.diagnosis}</p>
@@ -578,11 +578,11 @@ function Messages({ patient }: { patient: Patient }) {
         const checkout = await startCheckout('SV-17', { name: patient.name, phone: payment.payer === 'Mobile money' ? payment.walletPhone : patient.phone, email: patient.email })
         savePending({ kind: 'message', reference: checkout.reference, provider: checkout.provider, amount: checkout.amount, patientId: patient.id, payload: draft, at: new Date().toISOString() })
         window.location.assign(checkout.checkoutUrl)
-      } catch (failure) { setRedirecting(false); setError(failure instanceof Error ? failure.message : 'Could not start the payment.') }
+      } catch (failure) { setRedirecting(false); setError(failure instanceof Error ? failure.message : 'The payment page could not be opened. Nothing was charged. Please try again, or pay by another method.') }
       return
     }
     const id = openThread(draft)
-    if (!id) { setError('Your message could not be sent.'); return }
+    if (!id) { setError('Your message could not be sent. Check the subject and question, then try again. Nothing was charged.'); return }
     setError(''); setComposing(false); setOpenId(id); setForm({ department: GP_DEPARTMENT, subject: '', text: '', photos: [], confidential: false })
   }
 

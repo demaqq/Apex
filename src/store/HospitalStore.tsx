@@ -167,6 +167,8 @@ interface HospitalContextValue {
   portalRegister: (input: { name: string; age: number; sex: Patient['sex']; phone: string; email?: string }) => { id: string; mrn: string }
   requestVideoVisit: (input: VideoVisitRequest) => { id: string; joinCode: string; reference: string; amount: number } | null
   cancelVideoVisit: (id: string, by: 'Patient' | 'Staff') => void
+  /** Staff confirm that a cancelled visit's money went back to the patient. */
+  markRefundIssued: (id: string) => void
   updateIntake: (id: string, intake: TeleIntake) => void
   rateVisit: (id: string, stars: number, comment: string) => void
   setVisitPharmacy: (id: string, pharmacy: string) => void
@@ -980,7 +982,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
         invoices: [visitInvoice(invoiceId, patient.id, serviceId, name, price, input.payer, input.insurer, now), ...previous.invoices],
         patients: withTimeline(previous.patients, patient.id, { type: 'note', title: input.onDemand ? 'Joined the on-demand video queue' : 'Video visit booked', detail: confidential ? 'Confidential mental-health session booked on the patient portal.' : `${input.service}${input.onDemand ? ' · next available clinician' : ` with ${input.clinician} on ${new Date(input.startsAt!).toLocaleString()}`}. Reason: ${input.reason.trim()}. Paid by ${input.payer.toLowerCase()} (${reference}).`, author: PORTAL, department: input.department }),
       },
-      actor: PORTAL, action: `${input.onDemand ? 'joined the video queue' : 'booked a video visit'} for ${patient.name} (${id})`, department: input.department, patientId: patient.id,
+      actor: PORTAL, action: `${input.onDemand ? 'joined the video queue' : 'booked a video visit'} for ${patient.name} (${id})${input.gateway ? `, paid ${input.gateway.amount.toFixed(2)} via ${input.gateway.provider} (${input.gateway.reference}, verified)` : ''}`, department: input.department, patientId: patient.id,
     }))
     const doctor = input.onDemand ? 'the next available doctor' : input.clinician!
     smsNotify(patient.id, input.onDemand ? 'queued' : 'booked', { doctor, when: input.onDemand ? 'now' : new Date(input.startsAt!).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }), code: joinCode, link: appLink(`/join/${joinCode}`) }, id)
@@ -997,8 +999,9 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       return {
         next: {
           ...previous,
-          appointments: previous.appointments.map((item) => item.id === id ? { ...item, status: 'Cancelled' as const, cancelledBy: by, ...(refund && item.payment ? { payment: { ...item.payment, refundedAt: new Date().toISOString() } } : {}) } : item),
-          invoices: refund ? previous.invoices.map((inv) => inv.id === apt.payment!.invoiceId ? { ...inv, discount: inv.items.reduce((sum, line) => sum + line.unitPrice * line.quantity, 0), status: 'Paid' as const, paidAt: new Date().toISOString() } : inv) : previous.invoices,
+          appointments: previous.appointments.map((item) => item.id === id ? { ...item, status: 'Cancelled' as const, cancelledBy: by, ...(refund && item.payment ? { payment: { ...item.payment, refundDueAt: new Date().toISOString() } } : {}) } : item),
+          // The invoice keeps its payment record: the refund is tracked separately until staff issue it.
+          invoices: previous.invoices,
         },
         actor, action: `cancelled video visit ${id}${refund ? ' with a full refund' : ''}`, department: apt.department, patientId: apt.patientId,
       }
@@ -1010,6 +1013,16 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
     }
     notify(by === 'Patient' ? 'Visit cancelled' : 'Visit cancelled and refunded', 'info')
   }, [actorName, commit, notify, smsNotify])
+
+  const markRefundIssued = useCallback((id: string) => {
+    const actor = actorName('Billing office')
+    commit((previous) => {
+      const apt = previous.appointments.find((item) => item.id === id)
+      if (!apt?.payment?.refundDueAt || apt.payment.refundedAt) return null
+      return { next: { ...previous, appointments: previous.appointments.map((item) => item.id === id ? { ...item, payment: { ...item.payment!, refundedAt: new Date().toISOString() } } : item) }, actor, action: `issued the refund for video visit ${id}`, department: apt.department, patientId: apt.patientId }
+    })
+    notify('Refund marked as issued')
+  }, [actorName, commit, notify])
 
   const updateIntake = useCallback((id: string, intake: TeleIntake) => {
     setState((previous) => ({ ...previous, appointments: previous.appointments.map((item) => item.id === id && item.status === 'Scheduled' ? { ...item, intake } : item) }))
@@ -1079,7 +1092,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
     // Replies are promised within one working day.
     const due = new Date(now.getTime() + 24 * 3_600_000); if (due.getDay() === 6) due.setDate(due.getDate() + 2); if (due.getDay() === 0) due.setDate(due.getDate() + 1)
     const thread: MessageThread = { id, patientId: patient.id, department: input.department, subject: input.subject.trim(), status: 'Awaiting reply', openedAt: now.toISOString(), dueAt: due.toISOString(), fee: price, invoiceId, confidential: input.confidential, ...(input.gateway ? { paymentReference: input.gateway.reference, paymentProvider: input.gateway.provider } : {}), messages: [{ id: makeId('m'), at: now.toISOString(), from: 'Patient', name: patient.name, text: input.text.trim(), photos: input.photos }] }
-    commit((previous) => ({ next: { ...previous, messageThreads: [thread, ...previous.messageThreads], invoices: [visitInvoice(invoiceId, patient.id, MESSAGE_SERVICE, name, price, input.payer, input.insurer, now.toISOString()), ...previous.invoices] }, actor: PORTAL, action: `sent a secure message to ${unitName(input.department)} (${id})`, department: input.department, patientId: patient.id }))
+    commit((previous) => ({ next: { ...previous, messageThreads: [thread, ...previous.messageThreads], invoices: [visitInvoice(invoiceId, patient.id, MESSAGE_SERVICE, name, price, input.payer, input.insurer, now.toISOString()), ...previous.invoices] }, actor: PORTAL, action: `sent a secure message to ${unitName(input.department)} (${id})${input.gateway ? `, paid ${input.gateway.amount.toFixed(2)} via ${input.gateway.provider} (${input.gateway.reference}, verified)` : ''}`, department: input.department, patientId: patient.id }))
     return id
   }, [commit])
 
@@ -2323,12 +2336,12 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
     state: scopedState, currentRole, profile, grade: myGrade, level: myLevel, myRank, selectedPatientId, toasts, scoped, outsidePatients, breakGlass, linkDepartment, unlinkDepartment,
     login, logout, can, setSelectedPatientId: currentRole === 'administrator' || currentRole === 'provider' ? noPatientAccess : guardedSelect,
     addTriage, retriage, addReferral, updateReferral, addOrder, updateOrder, transferPatient, addNote, dischargePatient,
-    createPrescription, setPrescriptionStatus, collectPrescription, sendErx, setInvoiceStatus, scheduleAppointment, startTeleconsult, recordTeleConsent, finishTeleconsult, portalRegister, requestVideoVisit, cancelVideoVisit, updateIntake, rateVisit, setVisitPharmacy, claimOnDemand, sendVisitReminder, openThread, sendTestSms, patientMessage, replyThread, setAppointmentStatus, setStaffDuty, activateCode, standDownCode,
+    createPrescription, setPrescriptionStatus, collectPrescription, sendErx, setInvoiceStatus, scheduleAppointment, startTeleconsult, recordTeleConsent, finishTeleconsult, portalRegister, requestVideoVisit, cancelVideoVisit, markRefundIssued, updateIntake, rateVisit, setVisitPharmacy, claimOnDemand, sendVisitReminder, openThread, sendTestSms, patientMessage, replyThread, setAppointmentStatus, setStaffDuty, activateCode, standDownCode,
     recordObservations, saveRound, reviewRound, addChartEntry, attachImages, removeImage, saveAssessment, rejectSpecimen, escalatePatient, advanceOrder, setBedState, addHandover, acknowledgeHandover, registerPatient, receptionCheckIn, settleAtReception, opdCall, opdFinish, completeTriage, sendPage, acknowledgePage,
     advanceTheatreCase, toggleChecklist, saveAnaesthesia, logAnaesthesia, cosignNote, saveEvaluation, dischargeWithSummary, recordGrowth, recordPayment, generateInvoice, restock, createStaff, setStaffSuspended, setDepartmentServices, myStaffId,
     signInBlock, logSecurity, saveSecurity, setUnlock, updateSettings, setModules, savePricing, meAsStaff, addAssessment, acknowledgeAssessment, submitApplication, reviewApplication, payPlatformInvoice, confirmPlatformPayment, saveService, requestService, decideService, updateTenant, requestConnection, setConnectionStatus, saveNetworkFacility, referOut, updateExternalReferral, saveDepartment, removeDepartment, saveInvestigation, canEditCatalogue, removeInvestigation, saveProvider, removeProvider, requestAccess, approveStaff, assignPosition, removePosition, setStaffPermissions, saveFormularyItem, receiveStock, writeOffStock,
     resetDemo, notify, dismissToast,
-  }), [recordObservations, saveRound, reviewRound, addChartEntry, attachImages, removeImage, attachImages, removeImage, saveAssessment, rejectSpecimen, escalatePatient, advanceOrder, setBedState, addHandover, acknowledgeHandover, registerPatient, receptionCheckIn, settleAtReception, opdCall, opdFinish, completeTriage, sendPage, acknowledgePage, advanceTheatreCase, toggleChecklist, saveAnaesthesia, logAnaesthesia, cosignNote, saveEvaluation, dischargeWithSummary, recordGrowth, recordPayment, generateInvoice, restock, createStaff, setStaffSuspended, setDepartmentServices, myStaffId, signInBlock, logSecurity, saveSecurity, updateSettings, setModules, savePricing, meAsStaff, addAssessment, acknowledgeAssessment, submitApplication, reviewApplication, payPlatformInvoice, confirmPlatformPayment, saveService, requestService, decideService, updateTenant, requestConnection, setConnectionStatus, saveNetworkFacility, referOut, updateExternalReferral, saveDepartment, removeDepartment, saveInvestigation, canEditCatalogue, removeInvestigation, saveProvider, removeProvider, requestAccess, approveStaff, assignPosition, removePosition, setStaffPermissions, saveFormularyItem, receiveStock, writeOffStock, scopedState, scoped, outsidePatients, breakGlass, linkDepartment, unlinkDepartment, guardedSelect, currentRole, profile, myGrade, myLevel, myRank, selectedPatientId, toasts, login, logout, can, addTriage, retriage, addReferral, updateReferral, addOrder, updateOrder, transferPatient, addNote, dischargePatient, createPrescription, setPrescriptionStatus, collectPrescription, sendErx, collectPrescription, sendErx, setInvoiceStatus, scheduleAppointment, startTeleconsult, recordTeleConsent, finishTeleconsult, portalRegister, requestVideoVisit, cancelVideoVisit, updateIntake, rateVisit, setVisitPharmacy, claimOnDemand, sendVisitReminder, openThread, sendTestSms, patientMessage, replyThread, setAppointmentStatus, setStaffDuty, activateCode, standDownCode, resetDemo, notify, dismissToast])
+  }), [recordObservations, saveRound, reviewRound, addChartEntry, attachImages, removeImage, attachImages, removeImage, saveAssessment, rejectSpecimen, escalatePatient, advanceOrder, setBedState, addHandover, acknowledgeHandover, registerPatient, receptionCheckIn, settleAtReception, opdCall, opdFinish, completeTriage, sendPage, acknowledgePage, advanceTheatreCase, toggleChecklist, saveAnaesthesia, logAnaesthesia, cosignNote, saveEvaluation, dischargeWithSummary, recordGrowth, recordPayment, generateInvoice, restock, createStaff, setStaffSuspended, setDepartmentServices, myStaffId, signInBlock, logSecurity, saveSecurity, updateSettings, setModules, savePricing, meAsStaff, addAssessment, acknowledgeAssessment, submitApplication, reviewApplication, payPlatformInvoice, confirmPlatformPayment, saveService, requestService, decideService, updateTenant, requestConnection, setConnectionStatus, saveNetworkFacility, referOut, updateExternalReferral, saveDepartment, removeDepartment, saveInvestigation, canEditCatalogue, removeInvestigation, saveProvider, removeProvider, requestAccess, approveStaff, assignPosition, removePosition, setStaffPermissions, saveFormularyItem, receiveStock, writeOffStock, scopedState, scoped, outsidePatients, breakGlass, linkDepartment, unlinkDepartment, guardedSelect, currentRole, profile, myGrade, myLevel, myRank, selectedPatientId, toasts, login, logout, can, addTriage, retriage, addReferral, updateReferral, addOrder, updateOrder, transferPatient, addNote, dischargePatient, createPrescription, setPrescriptionStatus, collectPrescription, sendErx, collectPrescription, sendErx, setInvoiceStatus, scheduleAppointment, startTeleconsult, recordTeleConsent, finishTeleconsult, portalRegister, requestVideoVisit, cancelVideoVisit, markRefundIssued, updateIntake, rateVisit, setVisitPharmacy, claimOnDemand, sendVisitReminder, openThread, sendTestSms, patientMessage, replyThread, setAppointmentStatus, setStaffDuty, activateCode, standDownCode, resetDemo, notify, dismissToast])
 
   return <HospitalContext.Provider value={value}>{children}</HospitalContext.Provider>
 }

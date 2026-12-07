@@ -1,0 +1,87 @@
+const { launch } = require('./launch.cjs');
+const assert = (c, m) => { if (!c) throw new Error('FAIL: ' + m); console.log('ok -', m) };
+const base = (process.env.BASE_URL || 'http://localhost:3000');
+(async () => {
+  const b = await launch();
+  const ctx = await b.newContext({ viewport: { width: 1440, height: 1000 } });
+  const p = await ctx.newPage(); const errs = []; p.on('pageerror', e => errs.push(e.message)); p.on('console', m => m.type() === 'error' && errs.push(m.text()));
+  const as = async (name, dept) => {
+    await p.goto(base + '/login', { waitUntil: 'networkidle' }); await p.evaluate(() => { localStorage.removeItem('northstar-careos-session'); localStorage.removeItem('northstar-careos-department'); sessionStorage.clear() });
+    await p.goto(base + '/login'); await p.getByRole('radio', { name: new RegExp(name) }).click();
+    if (dept) { const o = await p.locator('.department-picker select option').allInnerTexts(); await p.locator('.department-picker select').selectOption({ index: o.findIndex((t) => t.replace(/^[\s\u00a0↳]+/, '') === dept) }) }
+    await p.getByRole('button', { name: /^Sign in as/ }).click(); await p.waitForTimeout(500);
+  };
+  await p.goto(base + '/login', { waitUntil: 'networkidle' }); await p.evaluate(() => localStorage.clear());
+
+  await as('Maya Chen', 'Dermatology');
+  await p.goto(base + '/patients'); await p.locator('select:has(option:text-is("General ward"))').first().selectOption({ index: 0 });
+  await p.getByText('Marcus Lee').first().click(); await p.waitForTimeout(500);
+  await p.getByRole('tab', { name: 'Charts' }).click(); await p.waitForTimeout(200);
+  await p.locator('.chart-switch').getByRole('tab', { name: 'Medications' }).click(); await p.waitForTimeout(200);
+  await p.getByRole('button', { name: 'e-Prescribe' }).click(); await p.waitForTimeout(300);
+  const d = p.locator('.modal');
+  assert(await d.getByRole('radio', { name: /Patient collects/ }).getAttribute('aria-checked') === 'true', 'outpatient defaults to e-prescription');
+  const opts0 = await d.locator('.rx-line').nth(0).locator('select option').allInnerTexts();
+  await d.locator('.rx-line').nth(0).locator('select').selectOption({ index: opts0.findIndex((o) => o.startsWith('Ibuprofen')) });
+  await d.locator('.rx-line').nth(0).locator('label:has-text("Dose") input').fill('400 mg');
+  await d.locator('.rx-line').nth(0).locator('label:has-text("How often") input').fill('Three times daily');
+  await d.locator('.rx-line').nth(0).locator('label:has-text("For") input').fill('5 days');
+  await d.locator('.rx-line').nth(0).locator('label:has-text("Qty") input').fill('15');
+  await d.getByRole('button', { name: 'Add another medicine' }).click();
+  const opts = await d.locator('.rx-line').nth(1).locator('select option').allInnerTexts();
+  await d.locator('.rx-line').nth(1).locator('select').selectOption({ index: opts.findIndex((o) => o.startsWith('Omeprazole')) });
+  await d.locator('.rx-line').nth(1).locator('label:has-text("Dose") input').fill('20 mg');
+  await d.locator('.rx-line').nth(1).locator('label:has-text("How often") input').fill('Once daily');
+  await d.locator('.rx-line').nth(1).locator('label:has-text("For") input').fill('5 days');
+  await d.locator('.rx-line').nth(1).locator('label:has-text("Qty") input').fill('5');
+  await d.locator('label:has-text("Advice for the patient") input').fill('Take ibuprofen with food.');
+  await d.getByRole('button', { name: 'Create e-prescription' }).click(); await p.waitForTimeout(800);
+  const code = (await p.locator('.erx-code').innerText()).trim();
+  assert(/^ERX-[A-Z2-9]{6}$/.test(code), `e-prescription code shown (${code})`);
+  assert(await p.locator('.erx-head img').count() === 1, 'QR code rendered');
+  await p.locator('.modal').screenshot({ path: 'erx-slip.png' });
+  await p.getByLabel('Patient phone').fill('+251 911 223 344');
+  await p.getByRole('button', { name: 'Send code by SMS' }).click(); await p.waitForTimeout(200);
+  assert(await p.getByText(/Code saved for \+251 911 223 344/).count() === 1, 'phone recorded for the code');
+  await p.getByRole('button', { name: 'Done' }).click(); await p.waitForTimeout(300);
+  assert(await p.locator('.history-list b.mono', { hasText: code }).count() === 1, 'e-prescription listed in the record');
+  await p.keyboard.press('Escape'); await p.waitForTimeout(300);
+
+  await as('Nina Wallace');
+  await p.goto(base + '/pharmacy'); await p.waitForTimeout(300);
+  await p.getByRole('tab', { name: /e-Prescription pickup/ }).click(); await p.waitForTimeout(300);
+  await p.getByLabel('e-Prescription code').fill('erx zzzzzz'); await p.getByRole('button', { name: 'Find' }).click();
+  assert(await p.getByText(/No e-prescription with code ERX-ZZZZZZ/).count() === 1, 'unknown code rejected');
+  await p.getByLabel('e-Prescription code').fill(code.toLowerCase().replace('-', ' ')); await p.getByRole('button', { name: 'Find' }).click(); await p.waitForTimeout(300);
+  const m = p.locator('.modal');
+  assert(await m.getByText('Not yet verified').count() === 1, 'unverified e-Rx must be verified first');
+  await m.getByRole('button', { name: 'Verify now' }).click(); await p.waitForTimeout(300);
+  await m.getByRole('button', { name: 'Hand over medicines' }).click();
+  assert(await m.getByText(/Confirm the patient’s identity/).count() === 1, 'identity check required');
+  await m.getByLabel(/Identity checked/).check();
+  await m.getByRole('button', { name: 'Hand over medicines' }).click();
+  assert(await m.getByText(/Go through each counselling point/).count() === 1, 'counselling required');
+  for (const point of ['How much to take and when', 'Side effects and what to do', 'How to store it', 'When to finish or come back']) await m.getByRole('button', { name: point }).click();
+  await m.getByLabel(/Quantity of Ibuprofen/).fill('10');
+  await m.getByRole('button', { name: 'Relative or carer' }).click();
+  await m.locator('label:has-text("Name and relationship") input').fill('Hana, sister');
+  console.log('seg', await m.locator('.segmented.small button').evaluateAll((els) => els.map((e) => e.textContent + ':' + e.className)));
+  await p.locator('.modal').screenshot({ path: 'erx-collect2.png' });
+  await m.getByRole('button', { name: 'Hand over medicines' }).click(); await p.waitForTimeout(400);
+  assert(await p.getByText(/Still owed: Ibuprofen × 5/).count() === 1, 'part supply leaves a balance');
+  await p.getByRole('button', { name: 'Done' }).click(); await p.waitForTimeout(300);
+  assert(await p.locator('.work-card', { hasText: code }).getByText('Part collected').count() === 1, 'card shows part collected');
+  // Return visit for the balance
+  await p.locator('.work-card', { hasText: code }).getByRole('button', { name: 'Hand over' }).click(); await p.waitForTimeout(300);
+  await m.getByLabel(/Identity checked/).check();
+  for (const point of ['How much to take and when', 'Side effects and what to do', 'How to store it', 'When to finish or come back']) await m.getByRole('button', { name: point }).click();
+  await m.getByRole('button', { name: 'Hand over medicines' }).click(); await p.waitForTimeout(400);
+  await p.getByRole('button', { name: 'Done' }).click(); await p.waitForTimeout(300);
+  assert(await p.locator('.work-card', { hasText: code }).count() === 0, 'fully collected e-Rx leaves the desk');
+  // Seeded ready e-Rx
+  await p.getByLabel('e-Prescription code').fill('ERX-LM8K2Q'); await p.getByRole('button', { name: 'Find' }).click(); await p.waitForTimeout(300);
+  assert(await p.locator('.modal').getByText('Lucas Meyer').count() >= 1, 'seeded e-Rx found by code');
+  await p.keyboard.press('Escape');
+  console.log('errors', JSON.stringify(errs));
+  await b.close();
+})().catch((e) => { console.error(e.message); process.exit(1) });
