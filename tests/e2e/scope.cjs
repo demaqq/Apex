@@ -53,7 +53,7 @@ const base = (process.env.BASE_URL || 'http://localhost:3000');
   await p.locator('.review-box input').fill('New atrial fibrillation');
   await p.locator('.review-box').getByRole('button', { name: 'Link' }).click(); await p.waitForTimeout(300);
   assert(await p.locator('.care-team li', { hasText: 'Cardiology' }).count() === 1, 'cardiology added to the care team');
-  await p.locator('.patient-drawer').screenshot({ path: 'careteam.png' });
+  await p.locator('.patient-drawer').screenshot({ path: require('path').join(require('os').tmpdir(), 'careteam.png') });
   await p.keyboard.press('Escape');
 
   await as('Maya Chen', 'Cardiology');
