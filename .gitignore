@@ -11,3 +11,9 @@ coverage/
 hms new.zip
 hms-extracted/
 tsconfig.tsbuildinfo
+
+# Screenshots written by the browser suites
+/*.png
+!/careteam.png
+!/partograph-mobile.png
+tests/e2e/*.png

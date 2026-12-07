@@ -1,4 +1,5 @@
 const { launch } = require('./launch.cjs');
+const base = process.env.BASE_URL || 'http://localhost:3000'
 const assert = (c, m) => { if (!c) throw new Error('FAIL: ' + m); console.log('ok -', m) };
 (async () => {
   const b = await launch();
@@ -7,7 +8,7 @@ const assert = (c, m) => { if (!c) throw new Error('FAIL: ' + m); console.log('o
     await ctx.addInitScript((t) => { localStorage.clear(); localStorage.setItem('northstar-careos-session', 'physician'); localStorage.setItem('northstar-theme', t) }, theme);
     const p = await ctx.newPage();
     const errs = []; p.on('pageerror', e => errs.push(e.message)); p.on('console', m => m.type() === 'error' && errs.push(m.text()));
-    await p.goto('http://localhost:3000/dashboard', { waitUntil: 'networkidle' });
+    await p.goto(base + '/dashboard', { waitUntil: 'networkidle' });
     await p.locator('.queue-patient').nth(3).click(); await p.waitForTimeout(700);
     const dlg = p.locator('.patient-drawer');
     const box = await dlg.boundingBox();

@@ -17,7 +17,10 @@ const base = (process.env.BASE_URL || 'http://localhost:3000');
   await as('Leah Morgan');
   await p.goto(base + '/imaging'); await p.waitForTimeout(400);
   const row = p.locator('tr', { hasText: 'Portable chest X-ray' });
-  await row.locator('input[type=file]').setInputFiles([path.resolve('test-img-1.png'), path.resolve('test-img-2.png')]);
+  const os = require('os'), fs = require('fs')
+  const PNG = 'iVBORw0KGgoAAAANSUhEUgAAA+gAAAACCAYAAADLlPadAAAAKElEQVR4nO3OMQ0AAAgDMITNf3A1ZPD06N/ZpAAAAMCv+Q4AAAAA6QGnbY0wbb5XOwAAAABJRU5ErkJggg=='
+  const files = [1, 2].map((n) => { const file = path.join(os.tmpdir(), `test-img-${n}.png`); fs.writeFileSync(file, Buffer.from(PNG, 'base64')); return file })
+  await row.locator('input[type=file]').setInputFiles(files);
   await p.waitForTimeout(1200);
   assert(await row.locator('.image-thumb').count() === 2, 'two thumbnails on the worklist');
   await row.locator('.image-thumb').first().click(); await p.waitForTimeout(500);

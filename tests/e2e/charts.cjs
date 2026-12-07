@@ -1,4 +1,5 @@
 const { launch } = require('./launch.cjs');
+const base = process.env.BASE_URL || 'http://localhost:3000'
 const assert = (c, m) => { if (!c) throw new Error('FAIL: ' + m); console.log('ok -', m) };
 (async () => {
   const b = await launch();
@@ -7,7 +8,7 @@ const assert = (c, m) => { if (!c) throw new Error('FAIL: ' + m); console.log('o
     await ctx.addInitScript((t) => { if (!sessionStorage.getItem('init')) { localStorage.clear(); sessionStorage.setItem('init', '1') } localStorage.setItem('northstar-careos-session', 'physician'); localStorage.setItem('northstar-careos-department', 'ward'); localStorage.setItem('northstar-theme', t) }, theme);
     const p = await ctx.newPage();
     const errs = []; p.on('pageerror', e => errs.push(e.message)); p.on('console', m => m.type() === 'error' && errs.push(m.text()));
-    await p.goto('http://localhost:3000/patients', { waitUntil: 'networkidle' });
+    await p.goto(base + '/patients', { waitUntil: 'networkidle' });
     await p.locator('select:has(option:text-is("General ward"))').first().selectOption({ index: 0 });
     await p.getByText('Ethan Brooks').first().click(); await p.waitForTimeout(500);
     await p.getByRole('tab', { name: 'Charts' }).click(); await p.waitForTimeout(300);

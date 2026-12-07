@@ -15,7 +15,7 @@ const base = (process.env.BASE_URL || 'http://localhost:3000');
     if (year) await p.getByLabel('Residency year').selectOption(`${year}`);
     await p.getByRole('button', { name: /^Sign in as/ }).click(); await p.waitForTimeout(700);
   };
-  const trainees = async () => { await p.goto(base + '/teaching', { waitUntil: 'networkidle' }); return (await p.locator('.trainee-card header b').allInnerTexts()) };
+  const trainees = async () => { await p.goto(base + '/teaching', { waitUntil: 'networkidle' }); await p.locator('.trainee-card').first().waitFor().catch(() => {}); return (await p.locator('.trainee-card header b').allInnerTexts()) };
   await p.goto(base + '/login'); await p.evaluate(() => localStorage.clear());
 
   // Chief resident assesses interns and residents R1–R5
