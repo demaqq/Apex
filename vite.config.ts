@@ -8,29 +8,30 @@ import { defineConfig, loadEnv, type Plugin } from 'vite'
  * code), no plugins, no framing of other sites, fonts only from Google Fonts. Not applied to the dev server,
  * which needs inline scripts for hot reload.
  */
-/** The API may live on another origin (VITE_API_BASE); the production CSP must allow the app to call it. */
-const apiOrigin = (() => { try { return process.env.VITE_API_BASE ? new URL(process.env.VITE_API_BASE).origin : '' } catch { return '' } })()
+const securityHeaders = (apiBase: string): Plugin => {
+  // Vite's .env files are loaded after the config module itself, so resolve them inside defineConfig.
+  const apiOrigin = (() => { try { return apiBase ? new URL(apiBase).origin : '' } catch { return '' } })()
+  const csp = [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' https://fonts.gstatic.com data:",
+    "img-src 'self' data: blob:",
+    `connect-src 'self'${apiOrigin ? ` ${apiOrigin}` : ''}`,
+    "media-src 'self' blob:",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-src 'self' blob: data:",
+    "worker-src 'self' blob:",
+  ].join('; ')
 
-const CSP = [
-  "default-src 'self'",
-  "script-src 'self'",
-  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-  "font-src 'self' https://fonts.gstatic.com data:",
-  "img-src 'self' data: blob:",
-  `connect-src 'self'${apiOrigin ? ` ${apiOrigin}` : ''}`,
-  "media-src 'self' blob:",
-  "object-src 'none'",
-  "base-uri 'self'",
-  "form-action 'self'",
-  "frame-src 'self' blob: data:",
-  "worker-src 'self' blob:",
-].join('; ')
-
-const securityHeaders = (): Plugin => ({
-  name: 'security-meta',
-  apply: 'build',
-  transformIndexHtml: (html) => html.replace('<head>', `<head>\n    <meta http-equiv="Content-Security-Policy" content="${CSP}" />\n    <meta name="referrer" content="no-referrer" />`),
-})
+  return {
+    name: 'security-meta',
+    apply: 'build',
+    transformIndexHtml: (html) => html.replace('<head>', `<head>\n    <meta http-equiv="Content-Security-Policy" content="${csp}" />\n    <meta name="referrer" content="no-referrer" />`),
+  }
+}
 
 /** Serves /api/* from server/router.ts during development, with the server-only variables from .env files. */
 const apiDev = (): Plugin => ({
@@ -57,20 +58,22 @@ const apiDev = (): Plugin => ({
   },
 })
 
-export default defineConfig({
-  plugins: [react(), tailwindcss(), securityHeaders(), apiDev()],
-  server: {
-    // Google AI Studio sets DISABLE_HMR while its agent edits files.
-    hmr: process.env.DISABLE_HMR !== 'true',
-  },
-  build: {
-    rolldownOptions: {
-      output: {
-        // Keep the React and animation runtime in a long-lived vendor chunk.
-        codeSplitting: { groups: [{ name: 'vendor', test: /node_modules[\\/](react|react-dom|react-router|framer-motion|motion-dom|motion-utils|lucide-react)/ }] },
-        // The hosted demo (hash router) keeps stable file names so each update replaces the same files.
-        ...(process.env.VITE_HASH_ROUTER === '1' ? { entryFileNames: 'assets/[name].js', chunkFileNames: 'assets/[name].js', assetFileNames: 'assets/[name][extname]' } : {}),
+export default defineConfig(({ mode }) => {
+  const env = loadEnv(mode, process.cwd(), '')
+
+  return {
+    plugins: [react(), tailwindcss(), securityHeaders(process.env.VITE_API_BASE ?? env.VITE_API_BASE ?? ''), apiDev()],
+    server: {
+      hmr: process.env.DISABLE_HMR !== 'true',
+    },
+    build: {
+      rolldownOptions: {
+        output: {
+          codeSplitting: { groups: [{ name: 'vendor', test: /node_modules[\\/](react|react-dom|react-router|framer-motion|motion-dom|motion-utils|lucide-react)/ }] },
+          // The hosted demo (hash router) keeps stable file names so each update replaces the same files.
+          ...(process.env.VITE_HASH_ROUTER === '1' ? { entryFileNames: 'assets/[name].js', chunkFileNames: 'assets/[name].js', assetFileNames: 'assets/[name][extname]' } : {}),
+        },
       },
     },
-  },
+  }
 })
