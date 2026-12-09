@@ -56,7 +56,7 @@ export default function TriageBoard() {
       <Panel className="triage-board-panel">
         <div className="board-toolbar">
           <div className="view-tabs">{([['waiting', `Waiting room ${waiting.length}`], ['reassessment', `Reassess ${reassessment.length}`], ['all', `Full unit ${emergency.length}`]] as const).map(([value, label]) => <button key={value} className={view === value ? 'active' : ''} onClick={() => setView(value)}>{label}</button>)}</div>
-          <div className="board-filters"><label className="inline-search"><Search size={16} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search queue…" /></label><label className="select-with-icon"><Filter size={15} /><select value={acuity} onChange={(event) => setAcuity(event.target.value)}><option value="all">All acuity</option>{[1, 2, 3, 4, 5].map((level) => <option key={level} value={level}>ESI {level}</option>)}</select></label></div>
+          <div className="board-filters"><label className="inline-search"><Search size={16} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search queue…" /></label><label className="select-with-icon"><Filter size={15} /><select aria-label="Acuity (ESI)" value={acuity} onChange={(event) => setAcuity(event.target.value)}><option value="all">All acuity</option>{[1, 2, 3, 4, 5].map((level) => <option key={level} value={level}>ESI {level}</option>)}</select></label></div>
         </div>
         <div className="queue-column-labels"><span><ArrowDownUp size={13} />Acuity / wait</span><span>Patient & presentation</span><span>Latest observations</span><span>Status</span><span /></div>
         <div className="triage-rows">

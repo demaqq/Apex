@@ -52,6 +52,8 @@
   --accent-soft: color-mix(in srgb, var(--a-d) 14%, transparent);
   --accent-text: var(--a-dt);
   --on-accent: var(--a-don);
+  /* Dark surfaces (and the always-dark sidebar and login page) keep the bright accent behind dark button text. */
+  --primary-bg: var(--teal);
   --series-1: var(--a-l);
   --glass-blur: none;
   --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 5px 20px rgba(0, 0, 0, .2);
@@ -88,8 +90,10 @@
     --teal-dark: var(--a-l2);
     --teal-soft: color-mix(in oklab, var(--a-l) 12%, #ffffff);
     --accent-soft: color-mix(in srgb, var(--a-l) 11%, transparent);
-    --accent-text: var(--a-l2);
+    --accent-text: color-mix(in srgb, var(--a-l2) 84%, #000);
     --on-accent: #ffffff;
+  /* Primary buttons: slightly deeper than the accent so white text stays readable on every department theme. */
+  --primary-bg: color-mix(in srgb, var(--a-l) 86%, #000);
     --danger: #dc2626;
     --danger-text: #b91c1c;
     --warn-text: #b45309;
@@ -118,8 +122,10 @@
   --teal-dark: var(--a-l2);
   --teal-soft: color-mix(in oklab, var(--a-l) 12%, #ffffff);
   --accent-soft: color-mix(in srgb, var(--a-l) 11%, transparent);
-  --accent-text: var(--a-l2);
+  --accent-text: color-mix(in srgb, var(--a-l2) 84%, #000);
   --on-accent: #ffffff;
+  /* Primary buttons: slightly deeper than the accent so white text stays readable on every department theme. */
+  --primary-bg: color-mix(in srgb, var(--a-l) 86%, #000);
   --danger: #dc2626;
   --danger-text: #b91c1c;
   --warn-text: #b45309;
@@ -197,7 +203,7 @@ h1, h2, h3, .brand-copy strong { font-family: 'Space Grotesk', 'Inter', sans-ser
 .button-sm { min-height: 32px; padding: 6px 11px; font-size: 12px; gap: 6px; }
 .button-md { min-height: 39px; padding: 9px 15px; font-size: 13px; }
 .button-lg { min-height: 48px; padding: 12px 19px; font-size: 15px; border-radius: 9px; }
-.button-primary { background: var(--teal); color: var(--on-accent); box-shadow: 0 2px 3px var(--accent-soft); }
+.button-primary { background: var(--primary-bg, var(--teal)); color: var(--on-accent); box-shadow: 0 2px 3px var(--accent-soft); }
 .button-primary:hover:not(:disabled) { background: var(--teal-dark); box-shadow: 0 4px 12px rgba(20, 184, 166, .25); }
 .button-secondary { background: var(--chip); border-color: var(--line-soft); color: var(--ink); }
 .button-secondary:hover:not(:disabled) { border-color: var(--muted); background: #2c3d57; }
@@ -209,7 +215,7 @@ h1, h2, h3, .brand-copy strong { font-family: 'Space Grotesk', 'Inter', sans-ser
 .icon-button:hover, .icon-button.active { color: var(--teal); background: var(--teal-soft); }
 
 /* Avatar */
-.avatar { display: inline-grid; place-items: center; border-radius: 9px; background: var(--teal-soft); color: var(--teal); font-weight: 700; flex-shrink: 0; }
+.avatar { display: inline-grid; place-items: center; border-radius: 9px; background: var(--teal-soft); color: var(--accent-text); font-weight: 700; flex-shrink: 0; }
 .avatar-sm { width: 29px; height: 29px; border-radius: 7px; font-size: 12px; }
 .avatar-md { width: 37px; height: 37px; font-size: 12px; }
 .avatar-lg { width: 45px; height: 45px; font-size: 14px; }
@@ -247,7 +253,7 @@ h1, h2, h3, .brand-copy strong { font-family: 'Space Grotesk', 'Inter', sans-ser
 .panel-subhead { display: flex; align-items: center; justify-content: space-between; gap: 15px; padding: 0 18px 13px; color: var(--muted); font-size: 12px; }
 .panel-subhead > span { color: var(--muted); white-space: nowrap; }
 .panel-live { display: inline-flex; align-items: center; gap: 6px; color: var(--teal); font-size: 11px; font-weight: 700; letter-spacing: .08em; }
-.panel-count { display: inline-flex; padding: 4px 7px; border-radius: 5px; background: var(--teal-soft); color: var(--teal); font-size: 11px; letter-spacing: .07em; font-weight: 700; }
+.panel-count { display: inline-flex; padding: 4px 7px; border-radius: 5px; background: var(--teal-soft); color: var(--accent-text); font-size: 11px; letter-spacing: .07em; font-weight: 700; }
 
 /* Metrics Grid */
 .metrics-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 13px; margin-bottom: 18px; }

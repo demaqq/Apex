@@ -35,7 +35,7 @@ export default function CareFlow() {
       <PageHeader eyebrow="Live · Patient flow" title="Care flow" description="How patients are moving through the hospital right now. Select a stage to open it." />
       <Panel>
         <div style={{ padding: 16 }}>
-          <svg className="flow-map" viewBox="0 0 760 370" role="img" aria-label="Live patient flow between departments">
+          <svg className="flow-map" viewBox="0 0 760 370" role="group" aria-label="Live patient flow between departments">
             {edges.map(([x1, y1, x2, y2], index) => <path key={index} className="flow-edge" d={`M${x1} ${y1}L${x2} ${y2}`} />)}
             {nodes.map((node) => (
               <g key={node.title} className={`flow-node ${node.alert ? 'alert' : ''}`} tabIndex={0} role="button" aria-label={`${node.title}: ${node.value} ${node.sub}`} transform={`translate(${node.x} ${node.y})`} onClick={() => navigate(node.to)} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') navigate(node.to) }}>
