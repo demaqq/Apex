@@ -323,7 +323,7 @@ h1, h2, h3, .brand-copy strong { font-family: 'Space Grotesk', 'Inter', sans-ser
 
 /* Modal */
 .modal-backdrop { position: fixed; inset: 0; z-index: 1200; display: flex; align-items: center; justify-content: center; padding: 25px; background: rgba(0, 0, 0, .6); backdrop-filter: blur(4px); }
-.modal { width: 100%; max-height: calc(100vh - 50px); display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 14px; background: var(--paper); box-shadow: var(--shadow-lg); overflow: hidden; }
+.modal { width: 100%; max-height: calc(100vh - 50px); max-height: calc(100dvh - 50px); display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 14px; background: var(--paper); box-shadow: var(--shadow-lg); overflow: hidden; }
 .modal-sm { max-width: 465px; }
 .modal-md { max-width: 590px; }
 .modal-lg { max-width: 790px; }
