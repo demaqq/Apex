@@ -32,6 +32,7 @@ const base = (process.env.BASE_URL || 'http://localhost:3000');
   await p.getByRole('tab', { name: 'Test catalogue' }).click();
   assert(await p.getByText('You can edit').count() === 1, 'laboratory head can edit the catalogue');
   assert(await p.locator('.catalogue-group', { hasText: 'Microbiology' }).count() === 1, 'catalogue grouped by section');
+  await p.locator('tbody tr', { hasText: 'Ferritin custom' }).first().waitFor({ timeout: 5000 }).catch(() => {})
   assert(await p.locator('tbody tr', { hasText: 'Ferritin custom' }).count() === 1, 'hospital-added test kept after upgrade');
   assert(await p.locator('tbody tr', { hasText: 'Full blood count' }).count() === 1, 'old seed item replaced, not duplicated');
   await p.getByLabel('Name *').fill('Serum ferritin');
