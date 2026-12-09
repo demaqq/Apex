@@ -42,8 +42,8 @@
   --navy: color-mix(in oklab, var(--a-tint) 12%, #060d0f);
   --ink: #f1f5f9;
   --text: color-mix(in oklab, var(--a-tint) 6%, #d0d9db);
-  --muted: color-mix(in oklab, var(--a-tint) 14%, #8c9ea2);
-  --faint: color-mix(in oklab, var(--a-tint) 14%, #6a7f83);
+  --muted: color-mix(in oklab, var(--a-tint) 10%, #aebdc0);
+  --faint: color-mix(in oklab, var(--a-tint) 10%, #8fa2a6);
   --line: color-mix(in oklab, var(--a-tint) 28%, #16242a);
   --line-soft: color-mix(in oklab, var(--a-tint) 34%, #1b2d34);
   --teal: var(--a-d);
@@ -54,6 +54,8 @@
   --on-accent: var(--a-don);
   /* Dark surfaces (and the always-dark sidebar and login page) keep the bright accent behind dark button text. */
   --primary-bg: var(--teal);
+  /* Acuity colours are lifted towards white on dark surfaces so badge text stays readable. */
+  --esi-lift: 42%;
   --series-1: var(--a-l);
   --glass-blur: none;
   --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 5px 20px rgba(0, 0, 0, .2);
@@ -94,6 +96,7 @@
     --on-accent: #ffffff;
   /* Primary buttons: slightly deeper than the accent so white text stays readable on every department theme. */
   --primary-bg: color-mix(in srgb, var(--a-l) 86%, #000);
+  --esi-lift: 0%;
     --danger: #dc2626;
     --danger-text: #b91c1c;
     --warn-text: #b45309;
@@ -126,6 +129,7 @@
   --on-accent: #ffffff;
   /* Primary buttons: slightly deeper than the accent so white text stays readable on every department theme. */
   --primary-bg: color-mix(in srgb, var(--a-l) 86%, #000);
+  --esi-lift: 0%;
   --danger: #dc2626;
   --danger-text: #b91c1c;
   --warn-text: #b45309;
@@ -223,7 +227,7 @@ h1, h2, h3, .brand-copy strong { font-family: 'Space Grotesk', 'Inter', sans-ser
 
 /* ESI Badge */
 .esi-badge { --esi: var(--teal); display: inline-flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 5px 8px; border-left: 3px solid var(--esi); border-radius: 4px; background: color-mix(in srgb, var(--esi) 12%, transparent); white-space: nowrap; }
-.esi-badge b { color: var(--esi); font-size: 12px; line-height: 1.1; }
+.esi-badge b { color: color-mix(in srgb, var(--esi), #fff var(--esi-lift, 0%)); font-size: 12px; line-height: 1.1; }
 .esi-badge > span { color: color-mix(in srgb, var(--esi) 80%, #334); font-size: 10px; }
 .esi-compact { display: inline-flex; flex-direction: row; padding: 4px 6px; border-left-width: 2px; }
 .esi-compact b { font-size: 11px; }
