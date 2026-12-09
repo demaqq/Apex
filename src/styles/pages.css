@@ -187,7 +187,7 @@
 .triage-patient-info small { display: block; color: var(--muted); font-size: 11px; margin-top: 3px; }
 .triage-patient-info p { max-width: 320px; margin-top: 6px; color: var(--muted); font-size: 12px; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .triage-risks { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
-.triage-risks > span { display: inline-flex; align-items: center; gap: 3px; padding: 3px 5px; border-radius: 4px; color: #f59e0b; background: rgba(245, 158, 11, .1); font-size: 10px; }
+.triage-risks > span { display: inline-flex; align-items: center; gap: 3px; padding: 3px 5px; border-radius: 4px; color: var(--warn-text); background: rgba(245, 158, 11, .1); font-size: 10px; }
 .triage-risks > span.stable-risk { color: var(--accent-text); background: var(--teal-soft); }
 .triage-vital-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
 .triage-vital-grid > span { display: flex; flex-direction: column; align-items: center; padding: 5px 3px; border-radius: 5px; background: var(--sunken); }
@@ -198,7 +198,7 @@
 .triage-vital-grid i { color: var(--muted); font-size: 10px; font-style: normal; }
 .triage-row-status { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
 .triage-row-status > small { color: var(--muted); font-size: 10px; }
-.reassess-flag { display: flex; align-items: center; gap: 3px; color: #f59e0b; font-size: 10px; }
+.reassess-flag { display: flex; align-items: center; gap: 3px; color: var(--warn-text); font-size: 10px; }
 .triage-row-actions { display: flex; align-items: center; justify-content: flex-end; }
 .triage-row-actions .icon-button { width: 29px; height: 29px; }
 .board-footer { display: flex; align-items: center; justify-content: space-between; gap: 15px; padding: 11px 15px; border-top: 1px solid var(--line-soft); background: var(--sunken); color: var(--muted); font-size: 11px; }
@@ -217,7 +217,7 @@
 .safety-checklist { padding: 0 15px 13px; }
 .safety-checklist > div { display: flex; align-items: flex-start; gap: 8px; padding: 11px 0; border-top: 1px solid var(--line-soft); }
 .safety-checklist > div > span { width: 25px; height: 25px; display: grid; place-items: center; border-radius: 6px; color: var(--teal); background: var(--teal-soft); }
-.safety-checklist > div.attention > span { color: #f59e0b; background: rgba(245, 158, 11, .1); }
+.safety-checklist > div.attention > span { color: var(--warn-text); background: rgba(245, 158, 11, .1); }
 .safety-checklist p { display: flex; flex-direction: column; gap: 4px; }
 .safety-checklist b { font-size: 12px; }
 .safety-checklist small { color: var(--muted); font-size: 10px; }
@@ -259,11 +259,11 @@
 .table-patient b { display: block; font-size: 12px; }
 .table-patient span { display: block; color: var(--muted); font-size: 11px; margin-top: 3px; }
 .table-patient small { display: block; max-width: 120px; color: var(--muted); font-size: 10px; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.override-indicator { display: block; margin-top: 4px; color: #f59e0b; font-size: 10px; }
+.override-indicator { display: block; margin-top: 4px; color: var(--warn-text); font-size: 10px; }
 .table-complaint { color: var(--muted); font-size: 12px; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .table-allergies { display: flex; flex-direction: column; gap: 3px; margin-top: 4px; }
 .table-allergies span { color: var(--danger); font-size: 10px; }
-.table-allergies small { color: #f59e0b; font-size: 10px; }
+.table-allergies small { color: var(--warn-text); font-size: 10px; }
 .table-department span { display: block; font-size: 12px; font-weight: 600; }
 .table-department b { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; font-weight: 400; }
 .table-vitals { display: flex; flex-direction: column; gap: 3px; }
@@ -273,7 +273,7 @@
 .connection-counts span { display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: 10px; }
 .connection-counts span.active { color: var(--teal); }
 .encounter-label { display: inline-flex; align-items: center; width: fit-content; margin-top: 5px; padding: 3px 6px; border: 1px solid var(--line); border-radius: 4px; color: var(--accent-text); background: var(--teal-soft); font-size: 10px; font-weight: 600; text-transform: capitalize; white-space: nowrap; }
-.encounter-label.outpatient { color: #3b82f6; border-color: var(--line); background: rgba(59, 130, 246, .1); }
+.encounter-label.outpatient { color: var(--info-text); border-color: var(--line); background: rgba(59, 130, 246, .1); }
 .records-footer { display: flex; align-items: center; justify-content: space-between; gap: 15px; padding: 11px 16px; background: var(--sunken); color: var(--muted); font-size: 11px; }
 .records-footer > span { display: flex; align-items: center; gap: 5px; }
 
@@ -290,8 +290,8 @@
 .department-large-icon { width: 38px; height: 38px; display: grid; place-items: center; flex-shrink: 0; border-radius: 9px; }
 .capacity-state { display: flex; align-items: center; gap: 4px; color: var(--teal); font-size: 10px; }
 .capacity-state i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
-.capacity-state.warning { color: #f59e0b; }
-.capacity-state.critical { color: #ef4444; }
+.capacity-state.warning { color: var(--warn-text); }
+.capacity-state.critical { color: var(--danger-text); }
 .department-card h3 { margin-top: 10px; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .department-card > p { color: var(--muted); font-size: 10px; margin-top: 4px; }
 .department-card-numbers { display: flex; align-items: baseline; gap: 5px; margin-top: 12px; }
