@@ -1248,5 +1248,3 @@ tr.security-alert td { background: color-mix(in srgb, var(--danger, #dc2626) 5%,
 
 /* The sidebar is always dark: its faint labels need a light colour to stay readable. */
 .sidebar { --faint: rgba(236, 242, 240, .68); }
-/* Avatars coloured by department: a light shade keeps the white initials readable on any department colour. */
-.profile-avatar { box-shadow: inset 0 0 0 99px rgba(0, 0, 0, .16); }
