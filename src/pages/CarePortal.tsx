@@ -4,7 +4,7 @@ import { AlertTriangle, CalendarClock, CalendarPlus, Camera, CheckCircle2, Clipb
 import { Brand, Button, Chip, DepartmentIcon } from '../components/ui'
 import { downloadHtml, printHtml } from '../lib/diagnostics'
 import { formatCurrency, formatDateTime, relativeTime } from '../lib/format'
-import { avsHtml, downscalePhoto, estimatedWait, FREQUENCY, freeSlots, GAD7, isRefundable, onDemandQueue, PAYERS, PHQ9, pharmacies, pharmacyName, priceOf, selfHarmFlag, serviceFor, TELE_CATEGORIES, videoCatalogue } from '../lib/telehealth'
+import { avsHtml, downscalePhoto, estimatedWait, FREQUENCY, freeSlots, GAD7, onDemandQueue, patientCancelNotice, patientPaid, PAYERS, PHQ9, pharmacies, pharmacyName, priceOf, selfHarmFlag, serviceFor, TELE_CATEGORIES, videoCatalogue } from '../lib/telehealth'
 import { useHospital, type ThreadInput, type VideoVisitRequest } from '../store/HospitalStore'
 import { alreadyProcessed, clearPending, clearReturnParams, markProcessed, PROVIDER_NAME, readPending, returnParams, savePending, startCheckout, useIntegrations, verifyCheckout, type Integrations } from '../lib/integrations'
 import type { Appointment, DepartmentId, Patient, TeleIntake, TeleService, VisitPayer } from '../types'
@@ -463,13 +463,16 @@ function Receipt({ appointmentId, reference, amount, onDone }: { appointmentId: 
 function QueueStatus({ apt }: { apt: Appointment }) {
   const { state, cancelVideoVisit } = useHospital()
   const navigate = useNavigate()
+  const [confirmLeave, setConfirmLeave] = useState(false)
   const queue = onDemandQueue(state.appointments)
   const position = queue.findIndex((item) => item.id === apt.id)
   const patient = state.patients.find((item) => item.id === apt.patientId)
   const name = patient?.name ?? ''
   if (apt.clinician) return <div className="portal-ready" role="status"><Video size={18} /><div><b>{apt.clinician} is ready for you</b><span>Join the video room now.</span></div><Button icon={Video} onClick={() => enterRoom(navigate, apt.joinCode, name)}>Join now</Button></div>
   return (
-    <div className="portal-queue-hint" role="status"><Timer size={18} /><div><b>{position >= 0 ? `You are number ${position + 1} in the queue` : 'You are in the queue'}</b><span>About {estimatedWait(Math.max(0, position), state.staff)} minutes. Keep this page open, or wait in the video room so the doctor can bring you straight in.</span></div><Button size="sm" icon={Video} onClick={() => enterRoom(navigate, apt.joinCode, name)}>Wait in the video room</Button><Button size="sm" variant="ghost" onClick={() => cancelVideoVisit(apt.id, 'Patient')}>Leave the queue · full refund</Button></div>
+    <div className="portal-queue-hint" role="status"><Timer size={18} /><div><b>{position >= 0 ? `You are number ${position + 1} in the queue` : 'You are in the queue'}</b><span>About {estimatedWait(Math.max(0, position), state.staff)} minutes. Keep this page open, or wait in the video room so the doctor can bring you straight in.</span></div><Button size="sm" icon={Video} onClick={() => enterRoom(navigate, apt.joinCode, name)}>Wait in the video room</Button>{confirmLeave
+        ? <span className="portal-queue-confirm"><span className="record-hint">Leave the queue? {patientCancelNotice(apt)}</span><Button size="sm" variant="danger" onClick={() => { cancelVideoVisit(apt.id, 'Patient'); setConfirmLeave(false) }}>Leave the queue</Button><Button size="sm" variant="ghost" onClick={() => setConfirmLeave(false)}>Stay</Button></span>
+        : <Button size="sm" variant="ghost" onClick={() => setConfirmLeave(true)}>Leave the queue…</Button>}</div>
   )
 }
 
@@ -491,20 +494,19 @@ function MyVisits({ patient, onFollowUp }: { patient: Patient; onFollowUp: (apt:
       <h2>Upcoming</h2>
       {upcoming.length === 0 && <p className="record-hint">No upcoming visits.</p>}
       {upcoming.map((apt) => {
-        const refundable = isRefundable(apt)
         return (
           <article key={apt.id} className="portal-visit">
             <header><div><b>{apt.onDemand && !apt.clinician ? 'On-demand · next available doctor' : `${formatDateTime(apt.startsAt)} · ${apt.clinician}`}</b><small>{apt.service ?? 'Video visit'} · {apt.reason} · code <span className="mono">{apt.joinCode}</span></small></div>{apt.status === 'In progress' ? <Chip tone="accent">Doctor is in the room</Chip> : apt.onDemand && !apt.clinician ? <Chip tone="warning">In the queue</Chip> : <Chip tone="neutral">{relativeTime(apt.startsAt)}</Chip>}</header>
             {apt.onDemand && apt.status === 'Scheduled' && <QueueStatus apt={apt} />}
             <div className="portal-row">
               <label className="form-field"><span>Pharmacy</span><select value={apt.pharmacy ?? 'in-house'} onChange={(event) => setVisitPharmacy(apt.id, event.target.value)} aria-label={`Pharmacy for ${apt.id}`}>{places.map((place) => <option key={place.id} value={place.id}>{place.name}</option>)}</select></label>
-              {apt.payment && <span className="record-hint">Paid {formatCurrency(apt.payment.amount)} by {apt.payment.payer.toLowerCase()} · <span className="mono">{apt.payment.reference}</span></span>}
+              {apt.payment && <span className="record-hint">{patientPaid(apt.payment) ? `Paid ${formatCurrency(apt.payment.amount)} by ${apt.payment.payer.toLowerCase()}` : `${formatCurrency(apt.payment.amount)} billed to ${apt.payment.insurer ?? apt.payment.payer.toLowerCase()}`} · <span className="mono">{apt.payment.reference}</span></span>}
               {apt.reminders?.sent.length ? <span className="record-hint">Last reminder {relativeTime(apt.reminders.sent[apt.reminders.sent.length - 1].at)}</span> : null}
             </div>
             <footer>
               {!apt.onDemand && <Button size="sm" icon={Video} disabled={!open(apt)} onClick={() => join(apt)}>{open(apt) ? 'Join' : 'Join opens 10 min before'}</Button>}
               {apt.status === 'Scheduled' && (confirming === apt.id
-                ? <><span className="record-hint">{refundable ? 'You will get a full refund.' : 'Less than 2 hours to go: this visit is not refundable.'}</span><Button size="sm" variant="danger" onClick={() => { cancelVideoVisit(apt.id, 'Patient'); setConfirming(null) }}>Cancel visit</Button><Button size="sm" variant="ghost" onClick={() => setConfirming(null)}>Keep it</Button></>
+                ? <><span className="record-hint">{patientCancelNotice(apt)}</span><Button size="sm" variant="danger" onClick={() => { cancelVideoVisit(apt.id, 'Patient'); setConfirming(null) }}>Cancel visit</Button><Button size="sm" variant="ghost" onClick={() => setConfirming(null)}>Keep it</Button></>
                 : <Button size="sm" variant="ghost" onClick={() => setConfirming(apt.id)}>Cancel…</Button>)}
             </footer>
           </article>
@@ -525,7 +527,7 @@ function PastVisit({ apt, patient, onFollowUp }: { apt: Appointment; patient: Pa
   const html = () => avsHtml(apt, patient, state.settings.name)
   return (
     <article className="portal-visit">
-      <header><div><b>{formatDateTime(apt.startsAt)} · {apt.clinician || 'Video visit'}</b><small>{apt.service ?? 'Video visit'} · {apt.reason}</small></div>{apt.status === 'Cancelled' ? <Chip tone="neutral">Cancelled{apt.payment?.refundedAt ? ' · refunded' : apt.payment?.refundDueAt ? ' · refund due' : ''}</Chip> : <Chip tone="success">Completed</Chip>}</header>
+      <header><div><b>{formatDateTime(apt.startsAt)} · {apt.clinician || 'Video visit'}</b><small>{apt.service ?? 'Video visit'} · {apt.reason}</small></div>{apt.status === 'Cancelled' ? <Chip tone="neutral">Cancelled{apt.payment?.refundedAt ? ' · refunded' : apt.payment?.refundDueAt ? ' · refund due' : apt.payment?.claimWithdrawnAt ? ' · claim withdrawn' : ''}</Chip> : <Chip tone="success">Completed</Chip>}</header>
       {s && <div className="portal-avs">
         <span className="detail-heading"><ClipboardList size={13} /> After-visit summary</span>
         <p><b>Diagnosis:</b> {s.diagnosis}</p>

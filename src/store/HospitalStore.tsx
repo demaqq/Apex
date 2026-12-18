@@ -11,7 +11,7 @@ import { chainEvent, clearFailures, clearSessionStart, DEFAULT_SECURITY, markSes
 import { PRINTOUT } from '../lib/diagnostics'
 import { makeJoinCode } from '../lib/telecall'
 import { appLink, loadIntegrations, sendTemplateSms, type SmsTemplate } from '../lib/integrations'
-import { dueReminders, isRefundable, IN_HOUSE, MESSAGE_SERVICE, paymentReference, pharmacyName, priceOf, reminderText, serviceFor, visitInvoice } from '../lib/telehealth'
+import { cancellationOutcome, dueReminders, IN_HOUSE, MESSAGE_SERVICE, paymentReference, pharmacyName, priceOf, reminderText, serviceFor, visitInvoice } from '../lib/telehealth'
 import { DEFAULT_PRICES, estimateBill, isOn, moduleForRole, MODULES } from '../lib/modules'
 import { setReceptionGate } from '../lib/clinical'
 import { canAdvanceOrder, orderStage, patientNews2, stagesFor, statusForStage } from '../lib/clinical'
@@ -991,30 +991,34 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
 
   const cancelVideoVisit = useCallback((id: string, by: 'Patient' | 'Staff') => {
     const actor = by === 'Patient' ? PORTAL : actorName('Clinical team')
+    const before = stateRef.current.appointments.find((item) => item.id === id)
     commit((previous) => {
       const apt = previous.appointments.find((item) => item.id === id)
       if (!apt || apt.status === 'Completed' || apt.status === 'Cancelled') return null
-      // Full refund when cancelled by the clinic, or by the patient more than 2 hours before (always for the on-demand queue).
-      const refund = Boolean(apt.payment) && (by === 'Staff' || isRefundable(apt))
+      const outcome = cancellationOutcome(apt, by)
+      const now = new Date().toISOString()
+      const payment = !apt.payment ? undefined : outcome === 'refund' ? { ...apt.payment, refundDueAt: now } : outcome === 'claim' ? { ...apt.payment, claimWithdrawnAt: now } : apt.payment
       return {
         next: {
           ...previous,
-          appointments: previous.appointments.map((item) => item.id === id ? { ...item, status: 'Cancelled' as const, cancelledBy: by, ...(refund && item.payment ? { payment: { ...item.payment, refundDueAt: new Date().toISOString() } } : {}) } : item),
-          // The invoice keeps its payment record: the refund is tracked separately until staff issue it.
-          invoices: previous.invoices,
+          appointments: previous.appointments.map((item) => item.id === id ? { ...item, status: 'Cancelled' as const, cancelledBy: by, ...(payment ? { payment } : {}) } : item),
+          // A refund is tracked on the visit until the billing office issues it, so the invoice keeps its payment.
+          // A withdrawn claim leaves nothing to collect from the payer or the patient.
+          invoices: outcome === 'claim' ? previous.invoices.map((inv) => inv.id === apt.payment!.invoiceId ? { ...inv, insuranceCovered: 0, discount: inv.items.reduce((sum, line) => sum + line.unitPrice * line.quantity, 0), status: 'Paid' as const, paidAt: now } : inv) : previous.invoices,
         },
-        actor, action: `cancelled video visit ${id}${refund ? ' with a full refund' : ''}`, department: apt.department, patientId: apt.patientId,
+        actor, action: `cancelled video visit ${id}${outcome === 'refund' ? ' (refund due from the billing office)' : outcome === 'claim' ? ' (insurer or employer claim withdrawn)' : ''}`, department: apt.department, patientId: apt.patientId,
       }
     })
-    const apt = stateRef.current.appointments.find((item) => item.id === id)
-    if (apt && apt.status !== 'Completed' && apt.status !== 'Cancelled') {
-      const refund = Boolean(apt.payment) && (by === 'Staff' || isRefundable(apt))
-      smsNotify(apt.patientId, 'cancelled', { code: apt.joinCode ?? id, refund: refund ? `A full refund of ${apt.payment!.amount} is on its way.` : 'This late cancellation is not refundable.' }, id)
+    if (before && before.status !== 'Completed' && before.status !== 'Cancelled') {
+      const outcome = cancellationOutcome(before, by)
+      smsNotify(before.patientId, 'cancelled', { code: before.joinCode ?? id, refund: outcome === 'refund' ? `A full refund of ${before.payment!.amount} is on its way.` : outcome === 'claim' ? 'The claim to your insurer or employer has been withdrawn.' : before.payment ? 'This late cancellation is not refundable.' : '' }, id)
+      notify(outcome === 'refund' ? 'Visit cancelled. Refund due from the billing office' : outcome === 'claim' ? 'Visit cancelled. Claim withdrawn' : 'Visit cancelled', 'info')
     }
-    notify(by === 'Patient' ? 'Visit cancelled' : 'Visit cancelled and refunded', 'info')
   }, [actorName, commit, notify, smsNotify])
 
   const markRefundIssued = useCallback((id: string) => {
+    // Recording that money went back is a finance action: only roles with the billing privilege may do it.
+    if (denied(['billing'], 'record refunds')) return
     const actor = actorName('Billing office')
     commit((previous) => {
       const apt = previous.appointments.find((item) => item.id === id)
@@ -1022,7 +1026,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       return { next: { ...previous, appointments: previous.appointments.map((item) => item.id === id ? { ...item, payment: { ...item.payment!, refundedAt: new Date().toISOString() } } : item) }, actor, action: `issued the refund for video visit ${id}`, department: apt.department, patientId: apt.patientId }
     })
     notify('Refund marked as issued')
-  }, [actorName, commit, notify])
+  }, [actorName, commit, notify, denied])
 
   const updateIntake = useCallback((id: string, intake: TeleIntake) => {
     setState((previous) => ({ ...previous, appointments: previous.appointments.map((item) => item.id === id && item.status === 'Scheduled' ? { ...item, intake } : item) }))

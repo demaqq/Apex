@@ -138,6 +138,16 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFklEQVR
   await pat.locator('.consent-row input').check();
   await pat.getByRole('button', { name: /^Pay/ }).click(); await pat.waitForTimeout(400);
   assert(await pat.getByText('Claim sent — you are booked').count() === 1, 'insurance claim booking');
+  // Cancelling an insurance visit withdraws the claim: the patient paid nothing, so no refund is promised
+  await pat.getByRole('button', { name: 'Go to my visits' }).click();
+  const claimed = pat.locator('.portal-visit', { hasText: 'Feeling low' });
+  await claimed.getByRole('button', { name: 'Cancel…' }).click();
+  const notice = await claimed.locator('.record-hint').allInnerTexts();
+  assert(notice.some((t) => /claim to Nyala Insurance will be withdrawn|not refundable/.test(t)) && !notice.some((t) => /full refund/.test(t)), 'insurance cancel wording: ' + notice.join(' | '));
+  const withdrawn = notice.some((t) => /withdrawn/.test(t));
+  await claimed.getByRole('button', { name: 'Cancel visit' }).click(); await pat.waitForTimeout(300);
+  if (withdrawn) assert(await pat.locator('.portal-visit', { hasText: 'Feeling low' }).getByText(/claim withdrawn/).count() === 1, 'claim withdrawn shown');
+  assert(await pat.locator('.portal-visit', { hasText: 'Feeling low' }).getByText(/refund due/).count() === 0, 'no refund due on an insurance visit');
 
   // Secure message
   await pat.getByRole('tab', { name: 'Messages' }).click();
@@ -159,8 +169,7 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFklEQVR
   await doc.getByRole('tab', { name: /Refunds due/ }).click();
   const owed = doc.locator('.tele-card', { hasText: 'Palpitations review' });
   assert(await owed.getByText(/Refund due/).count() === 1, 'cancelled visit listed under refunds due');
-  await owed.getByRole('button', { name: 'Mark refund issued' }).click(); await doc.waitForTimeout(300);
-  assert(await owed.count() === 0, 'refund marked as issued and removed from the refunds due list');
+  assert(await owed.getByRole('button', { name: 'Mark refund issued' }).count() === 0 && await owed.getByText('The billing office issues the refund').count() === 1, 'clinicians cannot record refunds');
   assert(await doc.locator('.metric-card, .metric', { hasText: 'Patient rating' }).count() >= 1, 'rating metric');
 
   // New patient registration
@@ -172,6 +181,18 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFklEQVR
   assert(/NS-\d{6}/.test(await pat.locator('.portal-mrn').innerText()), 'new patient gets a hospital number');
   await pat.getByRole('button', { name: 'Continue' }).click();
   assert(await pat.getByText('Kebede Alemu').count() >= 1, 'new patient signed in');
+
+  // The billing office records the refund from the Billing page
+  await doc.goto(base + '/login', { waitUntil: 'networkidle' }); await doc.evaluate(() => { localStorage.removeItem('northstar-careos-session'); sessionStorage.clear() });
+  await doc.goto(base + '/login', { waitUntil: 'networkidle' });
+  await doc.getByRole('radio', { name: /Priya Desai/ }).click();
+  await doc.getByRole('button', { name: /^Sign in as/ }).click(); await doc.waitForTimeout(700);
+  await doc.goto(base + '/billing', { waitUntil: 'networkidle' });
+  const rows = doc.locator('.refund-row');
+  const due = await rows.count();
+  assert(due >= 1, 'refunds due listed for billing');
+  await rows.first().getByRole('button', { name: 'Mark refund issued' }).click(); await doc.waitForTimeout(300);
+  assert(await doc.locator('.refund-row').count() === due - 1, 'refund marked as issued by billing');
 
   // Pharmacy sees the routed e-prescription label (no Rx in this flow) — check pharmacies are on the network
   await doc.goto(base + '/admin'); await doc.waitForTimeout(300);

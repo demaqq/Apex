@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { motion } from 'framer-motion'
-import { AlertTriangle, CircleDollarSign, CreditCard, Download, FileText, Send, Wallet } from 'lucide-react'
+import { AlertTriangle, Check, CircleDollarSign, CreditCard, RotateCcw, Download, FileText, Send, Wallet } from 'lucide-react'
 import { Button, DetailGrid, EmptyState, FilterSelect, Metric, Modal, PageHeader, Panel, PersonCell, SearchField, StatusBadge } from '../components/ui'
 import { invoiceTotals } from '../data'
 import { downloadCsv, formatCurrency, formatDate, today } from '../lib/format'
@@ -11,7 +11,7 @@ import type { Invoice, InvoiceStatus } from '../types'
 const STATUSES: InvoiceStatus[] = ['Pending', 'Claim submitted', 'Overdue', 'Paid']
 
 export default function BillingView() {
-  const { state, can, setInvoiceStatus, generateInvoice, recordPayment } = useHospital()
+  const { state, can, setInvoiceStatus, generateInvoice, recordPayment, markRefundIssued } = useHospital()
   const [generateFor, setGenerateFor] = useState('')
   const patients = usePatients()
   const [query, setQuery] = useState('')
@@ -22,6 +22,10 @@ export default function BillingView() {
   const sumPayable = (list: Invoice[]) => list.reduce((sum, invoice) => sum + invoiceTotals(invoice).patientPayable, 0)
   const byStatus = (value: InvoiceStatus) => state.invoices.filter((invoice) => invoice.status === value)
   const outstanding = state.invoices.filter((invoice) => invoice.status !== 'Paid')
+  // Cancelled video visits the patient paid for, waiting for the money to go back.
+  const refundsDue = state.appointments
+    .filter((apt) => apt.status === 'Cancelled' && apt.payment?.refundDueAt && !apt.payment.refundedAt)
+    .sort((a, b) => (a.payment?.refundDueAt ?? '').localeCompare(b.payment?.refundDueAt ?? ''))
   const filtered = state.invoices
     .filter((invoice) => {
       const patient = patients.get(invoice.patientId)
@@ -56,6 +60,23 @@ export default function BillingView() {
         <Metric label="Overdue" value={byStatus('Overdue').length} detail={formatCurrency(sumPayable(byStatus('Overdue')))} icon={AlertTriangle} tone="coral" />
         <Metric label="Collected" value={formatCurrency(sumPayable(byStatus('Paid')))} detail={`${byStatus('Paid').length} paid invoices`} icon={CircleDollarSign} tone="teal" />
       </div>
+
+      {refundsDue.length > 0 && <Panel title="Video visit refunds due" className="refunds-panel" action={<span className="record-hint">{refundsDue.length} to issue · {formatCurrency(refundsDue.reduce((sum, apt) => sum + (apt.payment?.amount ?? 0), 0))}</span>}>
+        <div className="refunds-due">
+          {refundsDue.map((apt) => {
+            const patient = patients.get(apt.patientId)
+            const payment = apt.payment!
+            return (
+              <div key={apt.id} className="refund-row">
+                <RotateCcw size={16} aria-hidden="true" />
+                <div><b>{patient?.name ?? apt.patientId}</b><small>{apt.service ?? 'Video visit'} · cancelled by {apt.cancelledBy === 'Patient' ? 'the patient' : 'the clinic'} {formatDate(payment.refundDueAt!)} · {payment.payer}{payment.provider ? ` via ${payment.provider}` : ''} · <span className="mono">{payment.reference}</span></small></div>
+                <strong>{formatCurrency(payment.amount)}</strong>
+                {can('billing') && <Button size="sm" variant="secondary" icon={Check} onClick={() => markRefundIssued(apt.id)}>Mark refund issued</Button>}
+              </div>
+            )
+          })}
+        </div>
+      </Panel>}
 
       <Panel>
         <div className="table-toolbar">

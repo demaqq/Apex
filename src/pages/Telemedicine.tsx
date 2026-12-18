@@ -4,7 +4,7 @@ import { AlertTriangle, BellRing, CalendarPlus, Camera, Check, ClipboardCheck, C
 import { Button, Chip, EmptyState, Metric, Modal, PageHeader, Panel, Tabs } from '../components/ui'
 import { inviteText, TeleRoom } from '../components/TeleRoom'
 import { watchWaitingRoom } from '../lib/telecall'
-import { averageRating, onDemandQueue, phqBand, selfHarmFlag, total } from '../lib/telehealth'
+import { averageRating, onDemandQueue, patientPaid, phqBand, selfHarmFlag, total } from '../lib/telehealth'
 import { formatCurrency, formatDateTime, relativeTime } from '../lib/format'
 import { useHospital } from '../store/HospitalStore'
 import type { Appointment, MessageThread } from '../types'
@@ -20,7 +20,7 @@ export function portalLink() {
 
 /** Video consultations: on-demand queue, virtual waiting room, booked visits, secure messages and history. */
 export default function Telemedicine() {
-  const { state, profile, notify, claimOnDemand, sendVisitReminder, cancelVideoVisit, markRefundIssued } = useHospital()
+  const { state, profile, notify, can, claimOnDemand, sendVisitReminder, cancelVideoVisit, markRefundIssued } = useHospital()
   const [view, setView] = useState<View>('queue')
   const [room, setRoom] = useState<Appointment | null>(null)
   const [scheduling, setScheduling] = useState<{ patientId?: string; reason?: string } | null>(null)
@@ -70,8 +70,8 @@ export default function Telemedicine() {
           {!hidden(item) && item.intake?.photos.length ? <button type="button" className="chip-button" onClick={() => setPhoto(item.intake!.photos[0])}><Chip tone="neutral"><Camera size={11} /> {item.intake.photos.length} photo{item.intake.photos.length === 1 ? '' : 's'}</Chip></button> : null}
           {!hidden(item) && item.intake?.phq9 && <Chip tone={phq >= 15 ? 'danger' : phq >= 10 ? 'warning' : 'neutral'}>PHQ-9 {phq} · {phqBand(phq)}</Chip>}
           {!hidden(item) && selfHarmFlag(item.intake?.phq9) && <Chip tone="danger"><AlertTriangle size={11} /> Safety check today</Chip>}
-          {item.payment && <Chip tone={item.payment.refundedAt ? 'neutral' : item.payment.refundDueAt ? 'warning' : 'success'}>{item.payment.refundedAt ? 'Refunded' : item.payment.refundDueAt ? `Refund due ${formatCurrency(item.payment.amount)}` : item.payment.payer === 'Insurance' || item.payment.payer === 'Corporate plan' ? `Claim · ${item.payment.insurer ?? item.payment.payer}` : `Paid ${formatCurrency(item.payment.amount)}`}</Chip>}
-          {item.payment?.refundDueAt && !item.payment.refundedAt && item.status === 'Cancelled' && <Button size="sm" variant="secondary" icon={Check} onClick={() => markRefundIssued(item.id)}>Mark refund issued</Button>}
+          {item.payment && <Chip tone={item.payment.refundedAt ? 'neutral' : item.payment.refundDueAt ? 'warning' : 'success'}>{item.payment.refundedAt ? 'Refunded' : item.payment.refundDueAt ? `Refund due ${formatCurrency(item.payment.amount)}` : item.payment.claimWithdrawnAt ? 'Claim withdrawn' : item.payment.payer === 'Insurance' || item.payment.payer === 'Corporate plan' ? `Claim · ${item.payment.insurer ?? item.payment.payer}` : `Paid ${formatCurrency(item.payment.amount)}`}</Chip>}
+          {item.payment?.refundDueAt && !item.payment.refundedAt && item.status === 'Cancelled' && (can('billing') ? <Button size="sm" variant="secondary" icon={Check} onClick={() => markRefundIssued(item.id)}>Mark refund issued</Button> : <span className="record-hint">The billing office issues the refund</span>)}
           {item.reminders?.sent.length ? <Chip tone="neutral"><BellRing size={11} /> Reminded {relativeTime(item.reminders.sent[item.reminders.sent.length - 1].at)}</Chip> : null}
           {item.consentAt ? <Chip tone="success"><ShieldCheck size={11} /> Consent</Chip> : null}
           {here && <Chip tone="warning">{here} has joined</Chip>}
@@ -86,7 +86,7 @@ export default function Telemedicine() {
               : <>
                 <Button size="sm" variant="secondary" icon={Copy} onClick={() => patient && copy(inviteText(item, state.settings.name, patient.name), 'Invitation')}>Invitation</Button>
                 {item.status === 'Scheduled' && !item.onDemand && <Button size="sm" variant="ghost" icon={BellRing} onClick={() => sendVisitReminder(item.id)}>Remind</Button>}
-                {item.status === 'Scheduled' && <Button size="sm" variant="ghost" onClick={() => cancelVideoVisit(item.id, 'Staff')}>{item.payment ? 'Cancel & refund' : 'Cancel'}</Button>}
+                {item.status === 'Scheduled' && <Button size="sm" variant="ghost" onClick={() => cancelVideoVisit(item.id, 'Staff')}>{!item.payment ? 'Cancel' : patientPaid(item.payment) ? 'Cancel & refund' : 'Cancel & withdraw claim'}</Button>}
                 <Button size="sm" icon={MonitorPlay} disabled={hidden(item)} onClick={() => setRoom(item)}>{item.status === 'In progress' ? 'Rejoin' : here ? 'Admit and start' : 'Start visit'}</Button>
               </>}
           </footer>
@@ -119,7 +119,7 @@ export default function Telemedicine() {
       ]} />
       {view === 'messages' ? <MessagesInbox onVideo={(thread) => setScheduling({ patientId: thread.patientId, reason: thread.subject })} /> : <>
         <div className="trainee-grid">{list.map(card)}</div>
-        {list.length === 0 && <Panel><EmptyState icon={view === 'queue' ? Users : Video} title={view === 'queue' ? 'No one in the on-demand queue' : view === 'refunds' ? 'No refunds due' : view === 'completed' ? 'No completed video visits yet' : 'No video visits'} text={view === 'queue' ? 'Patients who choose “See a doctor now” on the patient portal wait here.' : view === 'completed' ? 'Completed visits appear here with their length, summary and rating.' : 'Schedule a video visit, or share the patient portal link so patients can book.'} /></Panel>}
+        {list.length === 0 && <Panel><EmptyState icon={view === 'queue' ? Users : Video} title={view === 'queue' ? 'No one in the on-demand queue' : view === 'refunds' ? 'No refunds due' : view === 'completed' ? 'No completed video visits yet' : 'No video visits'} text={view === 'queue' ? 'Patients who choose “See a doctor now” on the patient portal wait here.' : view === 'completed' ? 'Completed visits appear here with their length, summary and rating.' : view === 'refunds' ? 'Cancelled visits the patient paid for appear here until the billing office issues the refund.' : 'Schedule a video visit, or share the patient portal link so patients can book.'} /></Panel>}
       </>}
       {room && <TeleRoom appointment={room} onClose={() => setRoom(null)} />}
       {scheduling && <ScheduleVideo preset={scheduling} onClose={() => setScheduling(null)} />}

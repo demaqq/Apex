@@ -598,6 +598,8 @@ export interface VisitPayment {
   refundDueAt?: string
   /** When staff confirmed the money went back. Until then the refund is only due. */
   refundedAt?: string
+  /** Cancelled in time on an insurer or employer claim: the claim was withdrawn, nothing is owed either way. */
+  claimWithdrawnAt?: string
   /** Paid through an online gateway (verified with the provider before booking). */
   provider?: string
   method?: string

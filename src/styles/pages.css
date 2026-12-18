@@ -570,3 +570,11 @@
   .network-summary-strip > div { padding: 0 10px; }
   .triage-vital-grid { grid-template-columns: repeat(3, 1fr); }
 }
+/* Billing · video visit refunds due */
+.refunds-due { display: grid; gap: 8px; }
+.refund-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
+.refund-row > svg { color: var(--warn-text); }
+.refund-row div { display: grid; gap: 2px; min-width: 0; }
+.refund-row small { color: var(--muted); overflow-wrap: anywhere; }
+@media (max-width: 640px) { .refund-row { grid-template-columns: auto minmax(0, 1fr) auto; } .refund-row > button { grid-column: 2 / -1; justify-self: start; } }
+.portal-queue-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
