@@ -15,9 +15,10 @@ import { ServicesEditor } from '../components/ServicesEditor'
 import { SecurityCenter } from '../components/SecurityCenter'
 import { PlatformInvoices } from '../components/Onboarding'
 import { PROFESSIONS } from '../lib/teaching'
+import { followLinks } from '../lib/receiptShare'
 import { isOn, lockedOn, MODULE_GROUPS, moduleById, moduleForRole, MODULES, money, PACKAGES, withRequirements } from '../lib/modules'
 import { activePositions, dutyWarnings, POSITIONS, positionById, positionPrivileges, SENSITIVE } from '../lib/positions'
-import type { Grade, ModuleId, Profession, TeachingSettings, Department, DepartmentId, ExternalProvider, FacilitySettings, ReceptionFees, InvestigationItem, Permission, PositionId, RoleId, StaffMember } from '../types'
+import type { Grade, ModuleId, Profession, TeachingSettings, Department, DepartmentId, ExternalProvider, FacilitySettings, ReceptionFees, SocialChannels, InvestigationItem, Permission, PositionId, RoleId, StaffMember } from '../types'
 import { NOT_BY_VIDEO, offersVideo, specialtyOf, TELE_CATEGORIES } from '../lib/telehealth'
 import { loadIntegrations, PROVIDER_NAME, type Integrations } from '../lib/integrations'
 import { TELE_PRICES } from '../lib/telePrices'
@@ -60,7 +61,7 @@ export default function Admin() {
         { value: 'integrations', label: 'Payments & SMS', count: (state.smsLog ?? []).filter((item) => item.status === 'Failed' && Date.now() - Date.parse(item.at) < 86_400_000).length || undefined },
         { value: 'modules', label: 'Plan & modules', count: state.platformInvoices.filter((item) => item.status === 'Issued').length || undefined },
       ]} />
-      {view === 'facility' && <><TeachingSetting /><FacilityTab /></>}
+      {view === 'facility' && <><TeachingSetting /><FacilityTab /><SocialChannelsPanel /></>}
       {view === 'users' && <UsersTab />}
       {view === 'departments' && <DepartmentsTab />}
       {view === 'services' && <ServicesEditor />}
@@ -184,6 +185,46 @@ function FacilityTab() {
         ))}
       </div>
       <div className="panel-actions admin-actions"><Button variant="ghost" icon={RotateCcw} disabled={!dirty} onClick={() => setForm(state.settings)}>Undo changes</Button><Button icon={Save} disabled={!dirty || !form.name.trim()} onClick={() => updateSettings({ ...form, name: form.name.trim() })}>Save profile</Button></div>
+    </Panel>
+  )
+}
+
+/* ---------------- Social channels ---------------- */
+
+const SOCIAL_FIELDS: Array<[keyof SocialChannels, string, string]> = [
+  ['telegramChannel', 'Telegram channel', '@yourhospital or t.me/yourhospital'],
+  ['telegramBot', 'Telegram bot', '@YourHospitalBot'],
+  ['telegramGroup', 'Telegram group', 't.me/+invite or @group'],
+  ['whatsappChannel', 'WhatsApp channel', 'https://whatsapp.com/channel/…'],
+  ['whatsappNumber', 'WhatsApp business number', '+251 9…'],
+  ['facebook', 'Facebook page', 'facebook.com/yourhospital'],
+  ['instagram', 'Instagram', 'instagram.com/yourhospital'],
+  ['tiktok', 'TikTok', 'tiktok.com/@yourhospital'],
+]
+
+function SocialChannelsPanel() {
+  const { state, updateSettings } = useHospital()
+  const saved = state.settings.social ?? {}
+  const [form, setForm] = useState<SocialChannels>(saved)
+  const dirty = JSON.stringify(form) !== JSON.stringify(saved)
+  const links = followLinks(form, 'receipt_whatsapp')
+  const bad = SOCIAL_FIELDS.filter(([key]) => form[key] && typeof form[key] === 'string' && (form[key] as string).trim() && !links.some((link) => link.id === key))
+  const monthStart = new Date(); monthStart.setDate(1); monthStart.setHours(0, 0, 0, 0)
+  const sent = state.invoices.flatMap((inv) => inv.sent ?? []).filter((item) => new Date(item.at) >= monthStart)
+  return (
+    <Panel title="Social channels on receipts" action={<Send size={17} className="muted-icon" />}>
+      <p className="table-footnote admin-note">Reception and billing can send receipts to the patient’s own WhatsApp or Telegram. Each message ends with the channels below, so every receipt invites the patient to follow you. Bot links carry a start code (receipt_whatsapp, receipt_telegram, queue_ticket) so your bot can count subscribers by source; they never identify the patient.</p>
+      <div className="form-grid form-grid-3 admin-form">
+        {SOCIAL_FIELDS.map(([key, label, placeholder]) => <label key={key} className="form-field"><span>{label}</span><input value={(form[key] as string | undefined) ?? ''} onChange={(event) => setForm({ ...form, [key]: event.target.value })} placeholder={placeholder} aria-invalid={bad.some(([k]) => k === key) || undefined} /></label>)}
+      </div>
+      {bad.length > 0 && <div className="inline-error" role="alert"><AlertTriangle size={16} />Not a valid link, so left out: {bad.map(([, label]) => label).join(', ')}.</div>}
+      <div className="form-grid form-grid-2 admin-form">
+        <label className="check-row"><input type="checkbox" checked={form.inReceipts !== false} onChange={(event) => setForm({ ...form, inReceipts: event.target.checked })} /><span>Add the links to receipts</span></label>
+        <label className="check-row"><input type="checkbox" checked={Boolean(form.onTicket)} onChange={(event) => setForm({ ...form, onTicket: event.target.checked })} /><span>Print a scan-to-follow code on the queue ticket</span></label>
+      </div>
+      {links.length > 0 && <div className="social-preview"><b>Patients will see</b><span>Stay in touch for health tips, results and news:</span>{links.map((link) => <span key={link.id}>{link.label}: <a href={link.url} target="_blank" rel="noreferrer">{link.url}</a></span>)}</div>}
+      <p className="table-footnote admin-note">Receipts sent this month: <b>{sent.filter((item) => item.channel === 'WhatsApp').length}</b> by WhatsApp, <b>{sent.filter((item) => item.channel === 'Telegram').length}</b> by Telegram.</p>
+      <div className="panel-actions admin-actions"><Button variant="ghost" icon={RotateCcw} disabled={!dirty} onClick={() => setForm(saved)}>Undo changes</Button><Button icon={Save} disabled={!dirty} onClick={() => updateSettings({ social: Object.fromEntries(Object.entries(form).map(([key, value]) => [key, typeof value === 'string' ? value.trim() : value]).filter(([, value]) => value !== '')) as SocialChannels })}>Save channels</Button></div>
     </Panel>
   )
 }

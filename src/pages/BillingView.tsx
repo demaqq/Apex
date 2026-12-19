@@ -3,6 +3,7 @@ import { motion } from 'framer-motion'
 import { AlertTriangle, Check, CircleDollarSign, CreditCard, RotateCcw, Download, FileText, Send, Wallet } from 'lucide-react'
 import { Button, DetailGrid, EmptyState, FilterSelect, Metric, Modal, PageHeader, Panel, PersonCell, SearchField, StatusBadge } from '../components/ui'
 import { invoiceTotals } from '../data'
+import { SendReceipt } from '../components/SendReceipt'
 import { downloadCsv, formatCurrency, formatDate, today } from '../lib/format'
 import { matches, usePatients } from '../lib/hooks'
 import { useHospital } from '../store/HospitalStore'
@@ -17,6 +18,7 @@ export default function BillingView() {
   const [query, setQuery] = useState('')
   const [status, setStatus] = useState('all')
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [sendingId, setSendingId] = useState<string | null>(null)
   const selected = state.invoices.find((invoice) => invoice.id === selectedId) ?? null
 
   const sumPayable = (list: Invoice[]) => list.reduce((sum, invoice) => sum + invoiceTotals(invoice).patientPayable, 0)
@@ -109,14 +111,15 @@ export default function BillingView() {
         {filtered.length === 0 && <EmptyState icon={FileText} title="No invoices match" text="Try another search term or clear the status filter." />}
       </Panel>
 
-      {selected && <InvoiceModal invoice={selected} canBill={can('billing')} onClose={() => setSelectedId(null)} onStatus={(value) => setInvoiceStatus(selected.id, value)} onPay={(method, amount) => recordPayment(selected.id, method, amount)} />}
+      {selected && <InvoiceModal invoice={selected} canBill={can('billing')} onClose={() => setSelectedId(null)} onStatus={(value) => setInvoiceStatus(selected.id, value)} onPay={(method, amount) => recordPayment(selected.id, method, amount)} onSend={() => { setSendingId(selected.id); setSelectedId(null) }} />}
+      {sendingId && <SendReceipt invoiceId={sendingId} onClose={() => setSendingId(null)} />}
     </motion.div>
   )
 }
 
 type Method = NonNullable<Invoice['payments']>[number]['method']
 
-function InvoiceModal({ invoice, canBill, onClose, onStatus, onPay }: { invoice: Invoice; canBill: boolean; onClose: () => void; onStatus: (status: InvoiceStatus) => void; onPay: (method: Method, amount: number) => void }) {
+function InvoiceModal({ invoice, canBill, onClose, onStatus, onPay, onSend }: { invoice: Invoice; canBill: boolean; onClose: () => void; onSend: () => void; onStatus: (status: InvoiceStatus) => void; onPay: (method: Method, amount: number) => void }) {
   const [method, setMethod] = useState<Method>('Card')
   const [amount, setAmount] = useState('')
   const patients = usePatients()
@@ -154,6 +157,7 @@ function InvoiceModal({ invoice, canBill, onClose, onStatus, onPay }: { invoice:
       )}
       <div className="modal-footer">
         <Button variant="ghost" onClick={onClose}>Close</Button>
+        {canBill && <Button variant="secondary" icon={Send} onClick={onSend}>{invoice.status === 'Paid' ? 'Send receipt' : 'Send invoice'}</Button>}
         {canBill && invoice.status !== 'Paid' && invoice.insuranceProvider && <div className="footer-actions">
           {invoice.status !== 'Claim submitted' && <Button variant="secondary" icon={Send} onClick={() => onStatus('Claim submitted')}>Submit claim</Button>}
           {invoice.status === 'Claim submitted' && !(invoice.payments ?? []).some((pay) => pay.method === 'Insurer') && <Button variant="secondary" icon={CircleDollarSign} onClick={() => onPay('Insurer', invoice.insuranceCovered)}>Record insurer settlement</Button>}

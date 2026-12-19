@@ -578,3 +578,26 @@
 .refund-row small { color: var(--muted); overflow-wrap: anywhere; }
 @media (max-width: 640px) { .refund-row { grid-template-columns: auto minmax(0, 1fr) auto; } .refund-row > button { grid-column: 2 / -1; justify-self: start; } }
 .portal-queue-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+/* Send receipt by WhatsApp / Telegram */
+.receipt-send-form { margin: 12px 0; align-items: end; }
+.check-row { display: flex; align-items: flex-start; gap: 8px; line-height: 1.45; font-size: 13px; color: var(--text); cursor: pointer; }
+.check-row input { margin-top: 3px; flex: none; }
+.check-row small { display: block; }
+.receipt-preview { margin: 6px 0 10px; padding: 12px 14px; max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.5 var(--font-sans, inherit); color: var(--text); background: var(--sunken); border: 1px solid var(--line); border-radius: 10px; }
+.receipt-sent { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+.social-preview { display: grid; gap: 6px; padding: 12px 14px; border: 1px dashed var(--line); border-radius: 10px; background: var(--sunken); font-size: 13px; }
+.social-preview a { color: var(--accent-text); overflow-wrap: anywhere; }
+.follow-qr { display: flex; gap: 12px; align-items: center; justify-content: center; margin-top: 12px; text-align: left; }
+.follow-qr img { width: 96px; height: 96px; border-radius: 6px; background: #fff; padding: 4px; }
+.follow-qr span { display: grid; gap: 2px; font-size: 12px; color: var(--muted); }
+.follow-qr b { color: var(--text); font-size: 13px; }
+.receipt-list { display: grid; gap: 6px; }
+.receipt-item { display: grid; grid-template-columns: 72px minmax(0, 1fr) auto auto; align-items: center; gap: 12px; padding: 8px 10px; border: 1px solid var(--line-soft); border-radius: 10px; }
+.receipt-item > span:nth-child(2) { display: grid; gap: 2px; min-width: 0; }
+.receipt-item small { color: var(--muted); }
+@media (max-width: 640px) { .receipt-item { grid-template-columns: 60px minmax(0, 1fr); } .receipt-item > :nth-child(n+3) { grid-column: 2; justify-self: start; } }
+.token .follow-qr b { font: 700 15px/1.2 var(--font-sans, inherit); letter-spacing: 0; color: var(--text); }
+.token .follow-qr small { font-size: 11px; letter-spacing: 0; text-transform: none; color: var(--muted); }
+.token .follow-qr span { font-size: 12px; }
+.panel .social-preview { margin: 12px 18px 4px; }

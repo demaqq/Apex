@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import QRCode from 'qrcode'
 import { motion } from 'framer-motion'
-import { AlertTriangle, Banknote, CheckCircle2, ClipboardPlus, CreditCard, Hourglass, Printer, Receipt, Search, Siren, Smartphone, Sparkles, UserPlus, Wallet } from 'lucide-react'
+import { AlertTriangle, Banknote, CheckCircle2, ClipboardPlus, CreditCard, Hourglass, Printer, Receipt, Search, Send, Siren, Smartphone, Sparkles, UserPlus, Wallet } from 'lucide-react'
 import { Button, Chip, EmptyState, EsiBadge, Metric, Modal, PageHeader, Panel, PersonCell } from '../components/ui'
 import { calculateEsi, departmentById, esiLabels, vatIn } from '../data'
 import { formatCurrency, formatTime, minutesSince } from '../lib/format'
@@ -8,6 +9,9 @@ import { useNow } from '../lib/hooks'
 import { BILLING_TONE, DEFAULT_FEES, opdDepartments, PAYERS, payerCover, VISIT_LABEL, visitCharges } from '../lib/reception'
 import { useHospital } from '../store/HospitalStore'
 import { doneHere } from '../lib/diagnostics'
+import { SendReceipt } from '../components/SendReceipt'
+import { followLinks } from '../lib/receiptShare'
+import type { SocialChannels } from '../types'
 import type { DepartmentId, Patient, Payer, Vitals, VisitType } from '../types'
 
 const METHODS = [['Cash', Banknote], ['Card', CreditCard], ['Mobile money', Smartphone]] as const
@@ -17,6 +21,7 @@ export default function FrontDesk() {
   const { state, can, setSelectedPatientId, settleAtReception } = useHospital()
   const now = useNow()
   const [triaging, setTriaging] = useState<Patient | null>(null)
+  const [sending, setSending] = useState<string | null>(null)
   const startOfDay = new Date(now); startOfDay.setHours(0, 0, 0, 0)
   const awaiting = state.patients.filter((patient) => patient.status === 'awaiting-triage').sort((a, b) => a.arrival.localeCompare(b.arrival))
   const unpaidOrders = state.orders.filter((order) => order.billing === 'Unpaid')
@@ -88,7 +93,25 @@ export default function FrontDesk() {
         {awaiting.length === 0 && <EmptyState icon={Hourglass} title="Nobody waiting" text="Patients appear here once reception has checked them in and billing is cleared." />}
       </Panel>
 
+      {canRegister && checkedIn.length > 0 && <Panel title="Today’s receipts" action={<Chip tone="neutral">{checkedIn.filter((p) => state.invoices.find((inv) => inv.id === p.visit?.invoiceId)?.sent?.length).length} sent</Chip>}>
+        <div className="receipt-list">
+          {[...checkedIn].sort((a, b) => (b.visit?.checkedInAt ?? '').localeCompare(a.visit?.checkedInAt ?? '')).map((patient) => {
+            const invoice = state.invoices.find((inv) => inv.id === patient.visit?.invoiceId)
+            if (!invoice) return null
+            return (
+              <div key={patient.id} className="receipt-item">
+                <b className="mono">{patient.visit?.queueNo}</b>
+                <span><b>{patient.name}</b><small>{invoice.id} · {invoice.status === 'Paid' ? 'settled' : 'balance due'} · {formatTime(patient.visit!.checkedInAt)}</small></span>
+                {invoice.sent?.length ? <span className="receipt-sent">{[...new Set(invoice.sent.map((item) => item.channel))].map((ch) => <Chip key={ch} tone="success">{ch}</Chip>)}</span> : <span />}
+                <Button size="sm" variant="secondary" icon={Send} onClick={() => setSending(invoice.id)} aria-label={`Send receipt ${invoice.id} to ${patient.name}`}>{invoice.sent?.length ? 'Send again' : 'Send receipt'}</Button>
+              </div>
+            )
+          })}
+        </div>
+      </Panel>}
+
       {triaging && <TriageEvaluationModal patient={triaging} onClose={() => setTriaging(null)} />}
+      {sending && <SendReceipt invoiceId={sending} onClose={() => setSending(null)} />}
     </motion.div>
   )
 }
@@ -97,6 +120,7 @@ export default function FrontDesk() {
 
 function CheckInPanel() {
   const { state, receptionCheckIn } = useHospital()
+  const [sending, setSending] = useState<string | null>(null)
   const fees = state.settings.fees ?? DEFAULT_FEES
   const clinics = opdDepartments(state.departments)
   const [search, setSearch] = useState('')
@@ -150,6 +174,8 @@ function CheckInPanel() {
     setDone({ queueNo, name: existing?.name ?? name.trim(), type, department: departmentById(state.departments, effectiveDept).name, paid: payer === 'Fee waiver' ? 'Fee waived' : share <= 0 ? `Covered by ${payer}` : payment === 'Paid' ? `Paid ${formatCurrency(share)} by ${method.toLowerCase()}` : payment === 'Deferred' ? 'Emergency — bill later' : `${formatCurrency(share)} to pay at the cashier` })
     reset()
   }
+
+  const doneInvoice = done ? state.patients.find((p) => p.visit?.queueNo === done.queueNo)?.visit?.invoiceId : undefined
 
   return (
     <Panel title="Check in a patient">
@@ -211,12 +237,23 @@ function CheckInPanel() {
             <b>{done.queueNo}</b>
             <span>{done.type === 'OPD' ? `${done.department} OPD — triage first, then the clinic` : done.type === 'Investigation' ? `${done.department} — go straight there` : done.type === 'Admission' ? `${done.department} — triage, then the ward` : 'Emergency — triage now'}</span>
             <em>{done.paid}</em>
+            {state.settings.social?.onTicket && <FollowQr social={state.settings.social} />}
           </div>
-          <div className="modal-footer"><Button variant="ghost" icon={Printer} onClick={() => window.print()}>Print</Button><Button onClick={() => setDone(null)}>Next patient</Button></div>
+          <div className="modal-footer"><Button variant="ghost" icon={Printer} onClick={() => window.print()}>Print</Button>{doneInvoice && <Button variant="secondary" icon={Send} onClick={() => { setSending(doneInvoice); setDone(null) }}>Send receipt</Button>}<Button onClick={() => setDone(null)}>Next patient</Button></div>
         </Modal>
       )}
+      {sending && <SendReceipt invoiceId={sending} onClose={() => setSending(null)} />}
     </Panel>
   )
+}
+
+/** Scan-to-follow code printed on the queue ticket: the Telegram channel first, then the bot, then WhatsApp. */
+function FollowQr({ social }: { social: SocialChannels }) {
+  const target = followLinks(social, 'queue_ticket').find((link) => ['telegramChannel', 'telegramBot', 'whatsappChannel', 'telegramGroup'].includes(link.id))
+  const [src, setSrc] = useState('')
+  useEffect(() => { if (target) QRCode.toDataURL(target.url, { margin: 1, width: 192, errorCorrectionLevel: 'M' }).then(setSrc).catch(() => setSrc('')) }, [target?.url])
+  if (!target || !src) return null
+  return <div className="follow-qr"><img src={src} alt={`QR code for our ${target.label}`} /><span><b>Follow us</b>{target.label}<small>Health tips, results and news</small></span></div>
 }
 
 /** Selam-style triage evaluation for a registered patient. */

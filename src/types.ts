@@ -289,6 +289,8 @@ export interface Patient {
   escalation?: { at: string; by: string; score: number }
   insurance?: string
   phone?: string
+  /** Telegram username, for receipts sent by Telegram. */
+  telegram?: string
   email?: string
   weightKg?: number
   growth?: Array<{ at: string; ageYears: number; weightKg: number; heightCm: number; muacCm?: number; headCm?: number }>
@@ -530,6 +532,8 @@ export interface Invoice {
   status: InvoiceStatus
   paidAt?: string
   payments?: Array<{ at: string; by: string; method: 'Cash' | 'Card' | 'Mobile money' | 'Bank transfer' | 'Insurer'; amount: number }>
+  /** Receipts sent to the patient's own messaging app (the number itself is kept on the patient, not here). */
+  sent?: Array<{ at: string; by: string; channel: 'WhatsApp' | 'Telegram' }>
 }
 
 /* ---------- Telehealth ---------- */
@@ -690,6 +694,23 @@ export interface StaffMember {
 
 /* ---------- Administration ---------- */
 
+/** The facility's public channels, added to receipts so patients can follow them. */
+export interface SocialChannels {
+  telegramChannel?: string
+  telegramGroup?: string
+  /** Bot username; links carry a start code naming the source (receipt_whatsapp, queue_ticket…). */
+  telegramBot?: string
+  whatsappChannel?: string
+  whatsappNumber?: string
+  facebook?: string
+  instagram?: string
+  tiktok?: string
+  /** Add the follow links to receipts (on unless switched off). */
+  inReceipts?: boolean
+  /** Print a scan-to-follow code on the queue ticket. */
+  onTicket?: boolean
+}
+
 export interface FacilitySettings {
   name: string
   type: 'Hospital' | 'Clinic' | 'Health centre'
@@ -716,6 +737,7 @@ export interface FacilitySettings {
   fees?: ReceptionFees
   /** Consultation rooms per department OPD (default 3). */
   opdRooms?: Record<string, number>
+  social?: SocialChannels
 }
 
 export interface ReceptionFees {
