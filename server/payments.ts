@@ -88,6 +88,7 @@ export async function createCheckout(cfg: ServerConfig, input: CheckoutInput, ap
   if (cfg.payment === 'chapa') {
     const response = await fetch(`${CHAPA}/transaction/initialize`, {
       method: 'POST',
+      signal: AbortSignal.timeout(15_000),
       headers: { authorization: `Bearer ${cfg.chapaKey}`, 'content-type': 'application/json' },
       body: JSON.stringify({
         amount: item.price.toFixed(2), currency: cfg.currency, tx_ref: reference, return_url: returnUrl,
@@ -118,7 +119,7 @@ export async function createCheckout(cfg: ServerConfig, input: CheckoutInput, ap
     'metadata[service]': input.serviceId,
     ...(input.customer.email ? { customer_email: clean(input.customer.email, 80) } : {}),
   })
-  const response = await fetch(`${STRIPE}/checkout/sessions`, { method: 'POST', headers: { authorization: `Bearer ${cfg.stripeKey}`, 'content-type': 'application/x-www-form-urlencoded' }, body: form })
+  const response = await fetch(`${STRIPE}/checkout/sessions`, { method: 'POST', signal: AbortSignal.timeout(15_000), headers: { authorization: `Bearer ${cfg.stripeKey}`, 'content-type': 'application/x-www-form-urlencoded' }, body: form })
   const data = await response.json().catch(() => ({})) as { url?: string; error?: { message?: string } }
   if (!response.ok || !data.url) throw new HttpError(502, `Stripe could not start the payment${data.error?.message ? `: ${data.error.message}` : ''}`, 'provider_error')
   return { checkoutUrl: data.url, reference, amount: item.price, currency: cfg.currency, provider: 'stripe' }
@@ -137,7 +138,7 @@ export async function verifyPayment(cfg: ServerConfig, reference: string, sessio
   }
 
   if (cfg.payment === 'chapa') {
-    const response = await fetch(`${CHAPA}/transaction/verify/${encodeURIComponent(reference)}`, { headers: { authorization: `Bearer ${cfg.chapaKey}` } })
+    const response = await fetch(`${CHAPA}/transaction/verify/${encodeURIComponent(reference)}`, { signal: AbortSignal.timeout(15_000), headers: { authorization: `Bearer ${cfg.chapaKey}` } })
     const data = await response.json().catch(() => ({})) as { status?: string; data?: { status?: string; amount?: number | string; currency?: string; tx_ref?: string; method?: string; payment_method?: string; meta?: { service?: string } } | null }
     if (response.status === 404 || !data.data) return { status: 'pending', reference, amount: 0, currency: cfg.currency, provider: 'chapa' }
     const state = String(data.data.status ?? '').toLowerCase()
@@ -146,7 +147,7 @@ export async function verifyPayment(cfg: ServerConfig, reference: string, sessio
   }
 
   if (!session || !/^cs_[A-Za-z0-9_]+$/.test(session)) return { status: 'pending', reference, amount: 0, currency: cfg.currency, provider: 'stripe' }
-  const response = await fetch(`${STRIPE}/checkout/sessions/${encodeURIComponent(session)}`, { headers: { authorization: `Bearer ${cfg.stripeKey}` } })
+  const response = await fetch(`${STRIPE}/checkout/sessions/${encodeURIComponent(session)}`, { signal: AbortSignal.timeout(15_000), headers: { authorization: `Bearer ${cfg.stripeKey}` } })
   const data = await response.json().catch(() => ({})) as { client_reference_id?: string; payment_status?: string; status?: string; amount_total?: number; currency?: string; metadata?: { service?: string } }
   if (!response.ok || data.client_reference_id !== reference) throw new HttpError(400, 'Payment does not match this reference', 'mismatch')
   return { status: data.payment_status === 'paid' ? 'paid' : data.status === 'expired' ? 'failed' : 'pending', reference, amount: (data.amount_total ?? 0) / 100, currency: String(data.currency ?? '').toUpperCase(), provider: 'stripe', method: 'card', serviceId: data.metadata?.service }
