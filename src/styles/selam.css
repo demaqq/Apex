@@ -1276,7 +1276,8 @@ html:has(.drawer-backdrop), html:has(.drawer-backdrop) body { overflow: hidden; 
   .chat-modes button { height: 30px; padding: 0 10px; font-size: 12.5px; }
   .chat-picks { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-bottom: 6px; }
   .chat-picks > * { flex-shrink: 0; }
-  .chat-hint, .drawer-footer { display: none; }
+  /* Keyboard tips are no use on a phone, but errors and the picked count share the same line and must stay. */
+  .chat-hint:not(:has(.danger-text, b)), .chat-hint > span:not(.danger-text), .drawer-footer { display: none; }
 }
 
 /* Dialogs: the page behind stays still, and on phones the dialog fits the visible screen (not the area behind the

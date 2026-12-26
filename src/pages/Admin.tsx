@@ -154,11 +154,15 @@ function TeachingSetting() {
   )
 }
 
+/** Only the fields this form edits: other panels on the page save their own settings and must not be undone from here. */
+const PROFILE_FIELDS = ['name', 'type', 'currency', 'city', 'country', 'tagline', 'phone', 'email', 'fees', 'opdRooms'] as const satisfies ReadonlyArray<keyof FacilitySettings>
+
 function FacilityTab() {
   const { state, updateSettings } = useHospital()
   const [form, setForm] = useState(state.settings)
   const set = <K extends keyof FacilitySettings>(key: K, value: FacilitySettings[K]) => setForm({ ...form, [key]: value })
-  const dirty = JSON.stringify(form) !== JSON.stringify(state.settings)
+  const changed = PROFILE_FIELDS.filter((key) => JSON.stringify(form[key]) !== JSON.stringify(state.settings[key]))
+  const dirty = changed.length > 0
   return (
     <Panel title="Facility profile" action={<Hospital size={17} className="muted-icon" />}>
       <div className="form-grid form-grid-3 admin-form">
@@ -184,7 +188,7 @@ function FacilityTab() {
           <label key={dept.id} className="form-field"><span>{dept.name}</span><input type="number" min={1} max={20} value={form.opdRooms?.[dept.id] ?? 3} onChange={(event) => set('opdRooms', { ...(form.opdRooms ?? {}), [dept.id]: Math.min(20, Math.max(1, Math.floor(Number(event.target.value) || 1))) })} /></label>
         ))}
       </div>
-      <div className="panel-actions admin-actions"><Button variant="ghost" icon={RotateCcw} disabled={!dirty} onClick={() => setForm(state.settings)}>Undo changes</Button><Button icon={Save} disabled={!dirty || !form.name.trim()} onClick={() => updateSettings({ ...form, name: form.name.trim() })}>Save profile</Button></div>
+      <div className="panel-actions admin-actions"><Button variant="ghost" icon={RotateCcw} disabled={!dirty} onClick={() => setForm(state.settings)}>Undo changes</Button><Button icon={Save} disabled={!dirty || !form.name.trim()} onClick={() => updateSettings(Object.fromEntries(changed.map((key) => [key, key === 'name' ? form.name.trim() : form[key]])))}>Save profile</Button></div>
     </Panel>
   )
 }

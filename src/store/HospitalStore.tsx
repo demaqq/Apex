@@ -5,13 +5,13 @@ import { DEFAULT_FEES, nextQueueNo, orderBilling, payerCover, VISIT_LABEL, visit
 import { DEFAULT_GRADE, gradeById, gradeLabel, rankOf } from '../lib/grades'
 import { canAssess, levelOf, professionOf, ROLE_LEVELS } from '../lib/teaching'
 import { createInitialState, defaultSettings, departmentSeed, invoiceTotals, phoneFor, roleProfiles, setVatRate } from '../data'
-import { setCurrency, setExportAudit } from '../lib/format'
+import { formatMoney, setCurrency, setExportAudit } from '../lib/format'
 import { onExternalChange, readSecure, writeSecure } from '../lib/secureStore'
 import { chainEvent, clearFailures, clearSessionStart, DEFAULT_SECURITY, markSessionStart, sessionStartedAt } from '../lib/security'
 import { PRINTOUT } from '../lib/diagnostics'
 import { makeJoinCode } from '../lib/telecall'
 import { appLink, loadIntegrations, sendTemplateSms, type SmsTemplate } from '../lib/integrations'
-import { cancellationOutcome, dueReminders, IN_HOUSE, MESSAGE_SERVICE, paymentReference, pharmacyName, priceOf, reminderText, serviceFor, visitInvoice } from '../lib/telehealth'
+import { cancellationOutcome, dueReminders, insurerPaid, IN_HOUSE, MESSAGE_SERVICE, paymentReference, pharmacyName, priceOf, reminderText, serviceFor, visitInvoice } from '../lib/telehealth'
 import { DEFAULT_PRICES, estimateBill, isOn, moduleForRole, MODULES } from '../lib/modules'
 import { setReceptionGate } from '../lib/clinical'
 import { canAdvanceOrder, orderStage, patientNews2, stagesFor, statusForStage } from '../lib/clinical'
@@ -195,7 +195,7 @@ interface HospitalContextValue {
   addHandover: (patientId: string, to: string, note: string) => void
   acknowledgeHandover: (id: string) => void
   registerPatient: (input: { name: string; age: number; sex: Patient['sex']; phone: string; insurance: string; complaint: string }) => void
-  receptionCheckIn: (input: CheckInInput) => string
+  receptionCheckIn: (input: CheckInInput) => { queueNo: string; invoiceId: string }
   settleAtReception: (patientId: string, method: 'Cash' | 'Card' | 'Mobile money') => void
   opdCall: (patientId: string, room: string) => void
   opdFinish: (patientId: string, outcome: OpdOutcome) => void
@@ -296,6 +296,20 @@ function mergeById<T extends { id: string }>(saved: unknown, seed: T[]): T[] {
   return [...(saved as T[]), ...seed.filter((item) => !ids.has(item.id))]
 }
 
+/** Visits refunded, or paid in another currency, before invoices recorded either: carry it over from the visit. */
+function withVisitPayments(invoices: Invoice[], appointments: Appointment[]) {
+  const byInvoice = new Map(appointments.flatMap((apt) => apt.payment && (apt.payment.refundedAt || apt.payment.currency) ? [[apt.payment.invoiceId, apt.payment] as const] : []))
+  return invoices.map((inv) => {
+    const payment = byInvoice.get(inv.id)
+    if (!payment) return inv
+    return {
+      ...inv,
+      ...(payment.currency && !inv.currency ? { currency: payment.currency } : {}),
+      ...(payment.refundedAt && !inv.refund ? { refund: { at: payment.refundedAt, amount: payment.amount, to: 'Patient' as const } } : {}),
+    }
+  })
+}
+
 function loadState(): HospitalState {
   // Decrypted at start-up (see lib/secureStore).
   return fromSaved(readSecure(DATA_KEY))
@@ -315,7 +329,7 @@ function fromSaved(saved: string | null): HospitalState {
       activities: Array.isArray(parsed.activities) ? parsed.activities : seed.activities,
       formulary: mergeById(parsed.formulary, seed.formulary),
       prescriptions: mergeById(parsed.prescriptions, seed.prescriptions),
-      invoices: mergeById(parsed.invoices, seed.invoices),
+      invoices: withVisitPayments(mergeById(parsed.invoices, seed.invoices), mergeById(parsed.appointments, seed.appointments)),
       appointments: mergeById(parsed.appointments, seed.appointments),
       // Custom permission lists saved before history/examination writing became its own privilege keep that ability.
       staff: mergeById(parsed.staff, seed.staff).map((member) => member.permissions && member.roleId && ROLE_PERMISSIONS[member.roleId]?.includes('clinical-notes') && member.permissions.includes('notes') && !member.permissions.includes('clinical-notes') ? { ...member, permissions: [...member.permissions, 'clinical-notes' as Permission] } : member),
@@ -980,7 +994,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       next: {
         ...previous,
         appointments: [...previous.appointments, appointment],
-        invoices: [visitInvoice(invoiceId, patient.id, serviceId, name, price, input.payer, input.insurer, now), ...previous.invoices],
+        invoices: [{ ...visitInvoice(invoiceId, patient.id, serviceId, name, price, input.payer, input.insurer, now), ...(input.gateway?.currency ? { currency: input.gateway.currency } : {}) }, ...previous.invoices],
         patients: withTimeline(previous.patients, patient.id, { type: 'note', title: input.onDemand ? 'Joined the on-demand video queue' : 'Video visit booked', detail: confidential ? 'Confidential mental-health session booked on the patient portal.' : `${input.service}${input.onDemand ? ' · next available clinician' : ` with ${input.clinician} on ${new Date(input.startsAt!).toLocaleString()}`}. Reason: ${input.reason.trim()}. Paid by ${input.payer.toLowerCase()} (${reference}).`, author: PORTAL, department: input.department }),
       },
       actor: PORTAL, action: `${input.onDemand ? 'joined the video queue' : 'booked a video visit'} for ${patient.name} (${id})${input.gateway ? `, paid ${input.gateway.amount.toFixed(2)} via ${input.gateway.provider} (${input.gateway.reference}, verified)` : ''}`, department: input.department, patientId: patient.id,
@@ -996,24 +1010,24 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
     commit((previous) => {
       const apt = previous.appointments.find((item) => item.id === id)
       if (!apt || apt.status === 'Completed' || apt.status === 'Cancelled') return null
-      const outcome = cancellationOutcome(apt, by)
+      const outcome = cancellationOutcome(apt, by, insurerPaid(previous.invoices, apt.payment?.invoiceId) > 0)
       const now = new Date().toISOString()
-      const payment = !apt.payment ? undefined : outcome === 'refund' ? { ...apt.payment, refundDueAt: now } : outcome === 'claim' ? { ...apt.payment, claimWithdrawnAt: now } : apt.payment
+      const payment = !apt.payment ? undefined : outcome === 'refund' ? { ...apt.payment, refundDueAt: now } : outcome === 'claim' ? { ...apt.payment, claimWithdrawnAt: now } : outcome === 'repay' ? { ...apt.payment, repayDueAt: now } : apt.payment
       return {
         next: {
           ...previous,
           appointments: previous.appointments.map((item) => item.id === id ? { ...item, status: 'Cancelled' as const, cancelledBy: by, ...(payment ? { payment } : {}) } : item),
-          // A refund is tracked on the visit until the billing office issues it, so the invoice keeps its payment.
+          // A refund or insurer repayment is tracked on the visit until the billing office issues it, so the invoice keeps its payment.
           // A withdrawn claim leaves nothing to collect from the payer or the patient.
           invoices: outcome === 'claim' ? previous.invoices.map((inv) => inv.id === apt.payment!.invoiceId ? { ...inv, insuranceCovered: 0, discount: inv.items.reduce((sum, line) => sum + line.unitPrice * line.quantity, 0), status: 'Paid' as const, paidAt: now } : inv) : previous.invoices,
         },
-        actor, action: `cancelled video visit ${id}${outcome === 'refund' ? ' (refund due from the billing office)' : outcome === 'claim' ? ' (insurer or employer claim withdrawn)' : ''}`, department: apt.department, patientId: apt.patientId,
+        actor, action: `cancelled video visit ${id}${outcome === 'refund' ? ' (refund due from the billing office)' : outcome === 'claim' ? ' (insurer or employer claim withdrawn)' : outcome === 'repay' ? ' (repayment due to the insurer or employer)' : ''}`, department: apt.department, patientId: apt.patientId,
       }
     })
     if (before && before.status !== 'Completed' && before.status !== 'Cancelled') {
-      const outcome = cancellationOutcome(before, by)
-      smsNotify(before.patientId, 'cancelled', { code: before.joinCode ?? id, refund: outcome === 'refund' ? `A full refund of ${before.payment!.amount} is on its way.` : outcome === 'claim' ? 'The claim to your insurer or employer has been withdrawn.' : before.payment ? 'This late cancellation is not refundable.' : '' }, id)
-      notify(outcome === 'refund' ? 'Visit cancelled. Refund due from the billing office' : outcome === 'claim' ? 'Visit cancelled. Claim withdrawn' : 'Visit cancelled', 'info')
+      const outcome = cancellationOutcome(before, by, insurerPaid(stateRef.current.invoices, before.payment?.invoiceId) > 0)
+      smsNotify(before.patientId, 'cancelled', { code: before.joinCode ?? id, refund: outcome === 'refund' ? `A full refund of ${formatMoney(before.payment!.amount, before.payment!.currency)} is on its way.` : outcome === 'claim' ? 'The claim to your insurer or employer has been withdrawn.' : outcome === 'repay' ? 'Your insurer or employer will be repaid. You owe nothing.' : before.payment ? 'This late cancellation is not refundable.' : '' }, id)
+      notify(outcome === 'refund' ? 'Visit cancelled. Refund due from the billing office' : outcome === 'claim' ? 'Visit cancelled. Claim withdrawn' : outcome === 'repay' ? 'Visit cancelled. The insurer has already paid, so a repayment is due' : 'Visit cancelled', 'info')
     }
   }, [actorName, commit, notify, smsNotify])
 
@@ -1023,10 +1037,23 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
     const actor = actorName('Billing office')
     commit((previous) => {
       const apt = previous.appointments.find((item) => item.id === id)
-      if (!apt?.payment?.refundDueAt || apt.payment.refundedAt) return null
-      return { next: { ...previous, appointments: previous.appointments.map((item) => item.id === id ? { ...item, payment: { ...item.payment!, refundedAt: new Date().toISOString() } } : item) }, actor, action: `issued the refund for video visit ${id}`, department: apt.department, patientId: apt.patientId }
+      const payment = apt?.payment
+      if (!apt || !payment) return null
+      const toPatient = Boolean(payment.refundDueAt && !payment.refundedAt)
+      if (!toPatient && !(payment.repayDueAt && !payment.repaidAt)) return null
+      const at = new Date().toISOString()
+      const amount = toPatient ? payment.amount : insurerPaid(previous.invoices, payment.invoiceId)
+      return {
+        next: {
+          ...previous,
+          appointments: previous.appointments.map((item) => item.id === id ? { ...item, payment: { ...payment, ...(toPatient ? { refundedAt: at } : { repaidAt: at }) } } : item),
+          // The invoice records the money going back, so it no longer counts as collected.
+          invoices: previous.invoices.map((inv) => inv.id === payment.invoiceId ? { ...inv, refund: { at, amount, to: toPatient ? 'Patient' as const : 'Insurer' as const } } : inv),
+        },
+        actor, action: toPatient ? `issued the refund for video visit ${id}` : `repaid the insurer or employer for video visit ${id}`, department: apt.department, patientId: apt.patientId,
+      }
     })
-    notify('Refund marked as issued')
+    notify('Marked as paid back')
   }, [actorName, commit, notify, denied])
 
   const updateIntake = useCallback((id: string, intake: TeleIntake) => {
@@ -1097,7 +1124,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
     // Replies are promised within one working day.
     const due = new Date(now.getTime() + 24 * 3_600_000); if (due.getDay() === 6) due.setDate(due.getDate() + 2); if (due.getDay() === 0) due.setDate(due.getDate() + 1)
     const thread: MessageThread = { id, patientId: patient.id, department: input.department, subject: input.subject.trim(), status: 'Awaiting reply', openedAt: now.toISOString(), dueAt: due.toISOString(), fee: price, invoiceId, confidential: input.confidential, ...(input.gateway ? { paymentReference: input.gateway.reference, paymentProvider: input.gateway.provider } : {}), messages: [{ id: makeId('m'), at: now.toISOString(), from: 'Patient', name: patient.name, text: input.text.trim(), photos: input.photos }] }
-    commit((previous) => ({ next: { ...previous, messageThreads: [thread, ...previous.messageThreads], invoices: [visitInvoice(invoiceId, patient.id, MESSAGE_SERVICE, name, price, input.payer, input.insurer, now.toISOString()), ...previous.invoices] }, actor: PORTAL, action: `sent a secure message to ${unitName(input.department)} (${id})${input.gateway ? `, paid ${input.gateway.amount.toFixed(2)} via ${input.gateway.provider} (${input.gateway.reference}, verified)` : ''}`, department: input.department, patientId: patient.id }))
+    commit((previous) => ({ next: { ...previous, messageThreads: [thread, ...previous.messageThreads], invoices: [{ ...visitInvoice(invoiceId, patient.id, MESSAGE_SERVICE, name, price, input.payer, input.insurer, now.toISOString()), ...(input.gateway?.currency ? { currency: input.gateway.currency } : {}) }, ...previous.invoices] }, actor: PORTAL, action: `sent a secure message to ${unitName(input.department)} (${id})${input.gateway ? `, paid ${input.gateway.amount.toFixed(2)} via ${input.gateway.provider} (${input.gateway.reference}, verified)` : ''}`, department: input.department, patientId: patient.id }))
     return id
   }, [commit])
 
@@ -1353,6 +1380,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
     const snapshot = stateRef.current
     const queueDept = snapshot.departments.find((item) => item.id === input.department) ?? snapshot.departments[0]
     const issuedNo = nextQueueNo(snapshot.patients, queueDept)
+    const invoiceId = nextNumber(snapshot.invoices.map((item) => item.id), 'INV', 24000)
     commit((previous) => {
       const fees = previous.settings.fees ?? DEFAULT_FEES
       const department = previous.departments.find((item) => item.id === input.department) ?? previous.departments[0]
@@ -1361,7 +1389,6 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       const tests = (input.tests ?? []).map((name) => { const item = previous.investigations.find((inv) => inv.name === name); return { name, price: item?.price ?? 0, kind: (item?.kind ?? 'Laboratory') as ClinicalOrder['kind'] } })
       const { lines, total } = visitCharges({ returning: Boolean(existing), type: input.type, department: department.id, tests }, fees)
       const cover = input.payment === 'Waived' ? 0 : payerCover(input.payer)
-      const invoiceId = nextNumber(previous.invoices.map((item) => item.id), 'INV', 24000)
       const covered = Math.round(total * cover * 100) / 100
       const patientShare = Math.round((total - covered) * 100) / 100
       const paidNow = input.payment === 'Paid' && patientShare > 0
@@ -1373,6 +1400,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
         discount: input.payment === 'Waived' ? total : 0, insuranceCovered: covered, insuranceProvider: cover > 0 ? `${input.payer}${input.payerRef ? ` · ${input.payerRef}` : ''}` : undefined,
         status: billing === 'Unpaid' || billing === 'Deferred' ? 'Pending' : 'Paid', ...(billing === 'Paid' || billing === 'Covered' || billing === 'Waived' ? { paidAt: now } : {}),
         payments: paidNow ? [{ at: now, by: actor, method: input.method ?? 'Cash', amount: patientShare }] : [],
+        ...(receipt ? { receipt } : {}),
       }
       const queueNo = issuedNo
       const visit: Visit = { id: makeId('V'), type: input.type, department: department.id, queueNo, checkedInAt: now, payer: input.payer, payerRef: input.payerRef, billing, invoiceId, receipt, waiverReason: input.waiverReason }
@@ -1401,7 +1429,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       }
     })
     notify(input.payment === 'Unpaid' ? 'Checked in — waiting at the cashier' : input.type === 'Investigation' ? 'Checked in — sent to lab / imaging' : 'Checked in — sent to triage')
-    return issuedNo
+    return { queueNo: issuedNo, invoiceId }
   }, [actorName, commit, notify])
 
   const settleAtReception = useCallback((patientId: string, method: 'Cash' | 'Card' | 'Mobile money') => {
@@ -1411,18 +1439,19 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       if (!patient) return null
       const now = new Date().toISOString()
       let invoices = previous.invoices
+      const receipt = `RC-${Date.now().toString().slice(-6)}`
       if (patient.visit?.invoiceId) invoices = invoices.map((inv) => {
         if (inv.id !== patient.visit!.invoiceId || inv.status === 'Paid') return inv
         const due = invoiceTotals(inv).patientPayable - (inv.payments ?? []).filter((pay) => pay.method !== 'Insurer').reduce((sum, pay) => sum + pay.amount, 0)
-        return { ...inv, status: 'Paid' as const, paidAt: now, payments: [...(inv.payments ?? []), ...(due > 0 ? [{ at: now, by: actor, method, amount: Math.round(due * 100) / 100 }] : [])] }
+        return { ...inv, status: 'Paid' as const, paidAt: now, receipt, payments: [...(inv.payments ?? []), ...(due > 0 ? [{ at: now, by: actor, method, amount: Math.round(due * 100) / 100 }] : [])] }
       })
       const owed = previous.orders.filter((order) => order.patientId === patientId && order.billing === 'Unpaid')
       if (owed.length) {
         const items = owed.map((order) => ({ id: makeId('b'), description: `${order.kind}: ${order.title}`, code: order.id, category: order.kind, quantity: 1, unitPrice: previous.investigations.find((item) => item.name === order.title.split(' — ')[0])?.price ?? (order.kind === 'Imaging' ? 40 : 8) }))
         const total = items.reduce((sum, item) => sum + item.unitPrice, 0)
-        invoices = [{ id: nextNumber(invoices.map((item) => item.id), 'INV', 24000), patientId, issuedAt: now, dueAt: now, items, tax: 0, discount: 0, insuranceCovered: 0, status: 'Paid', paidAt: now, payments: [{ at: now, by: actor, method, amount: total }] }, ...invoices]
+        invoices = [{ id: nextNumber(invoices.map((item) => item.id), 'INV', 24000), patientId, issuedAt: now, dueAt: now, items, tax: 0, discount: 0, insuranceCovered: 0, status: 'Paid', paidAt: now, receipt, payments: [{ at: now, by: actor, method, amount: total }] }, ...invoices]
       }
-      const visit = patient.visit ? { ...patient.visit, billing: 'Paid' as const, receipt: patient.visit.receipt ?? `RC-${Date.now().toString().slice(-6)}` } : undefined
+      const visit = patient.visit ? { ...patient.visit, billing: 'Paid' as const, receipt: patient.visit.receipt ?? receipt } : undefined
       const wasWaiting = patient.status === 'awaiting-payment'
       const next: Partial<Patient> = { visit }
       if (wasWaiting) {
@@ -1470,14 +1499,16 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
         const invoiceId = nextNumber(previous.invoices.map((item) => item.id), 'INV', 24000)
         const covered = Math.round(fees.admissionDeposit * cover * 100) / 100
         const billing: BillingState = visit.billing === 'Waived' ? 'Waived' : cover >= 1 ? 'Covered' : 'Unpaid'
-        const invoice: Invoice = { id: invoiceId, patientId, issuedAt: now, dueAt: now, items: [{ id: makeId('b'), description: 'Admission deposit', code: 'ADM', category: 'Room & nursing', quantity: 1, unitPrice: fees.admissionDeposit }], tax: 0, discount: billing === 'Waived' ? fees.admissionDeposit : 0, insuranceCovered: covered, insuranceProvider: cover > 0 ? visit.payer : undefined, status: billing === 'Unpaid' ? 'Pending' : 'Paid', payments: [] }
+        // The deposit is a new bill: it must not carry the receipt number of the consultation.
+        const receipt = billing === 'Covered' ? `RC-${Date.now().toString().slice(-6)}` : undefined
+        const invoice: Invoice = { id: invoiceId, patientId, issuedAt: now, dueAt: now, items: [{ id: makeId('b'), description: 'Admission deposit', code: 'ADM', category: 'Room & nursing', quantity: 1, unitPrice: fees.admissionDeposit }], tax: 0, discount: billing === 'Waived' ? fees.admissionDeposit : 0, insuranceCovered: covered, insuranceProvider: cover > 0 ? visit.payer : undefined, status: billing === 'Unpaid' ? 'Pending' : 'Paid', ...(receipt ? { receipt } : {}), payments: [] }
         const admitted = billing !== 'Unpaid'
         return {
           next: {
             ...previous, invoices: [invoice, ...previous.invoices],
             patients: withTimeline(previous.patients, patientId, { type: 'transfer', title: `Admission decided in ${unitName(visit.department)} OPD`, detail: `${outcome.note || 'Admitted for inpatient care.'} ${admitted ? 'Deposit covered — going to the ward.' : 'Patient to pay the admission deposit at reception, then go to the ward.'}`, author: actor, department: visit.department }, {
               status: admitted ? 'admitted' : 'awaiting-payment', encounterType: admitted ? 'inpatient' : patient.encounterType, location: admitted ? `${unitName(visit.department)} ward` : 'Reception · cashier', department: visit.department,
-              visit: { ...visit, type: 'Admission', billing, invoiceId, opd: 'Seen', outcome: 'Admitted' },
+              visit: { ...visit, type: 'Admission', billing, invoiceId, receipt, opd: 'Seen', outcome: 'Admitted' },
             }),
           },
           actor, action: `admitted ${patient.name} from ${unitName(visit.department)} OPD${admitted ? '' : ' (deposit due at reception)'}`, department: visit.department, patientId,

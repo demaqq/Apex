@@ -30,6 +30,20 @@ export const formatDate = (iso: string) => dateFormat.format(new Date(iso))
 export const formatDateTime = (iso: string) => dateTimeFormat.format(new Date(iso))
 export const formatCurrency = (value: number) => currencyFormat2.format(value)
 
+/** An amount in the currency it was taken in; the facility currency when none is given. */
+export function formatMoney(value: number, currency?: string) {
+  if (!currency || currency === currentCurrency) return formatCurrency(value)
+  try { return new Intl.NumberFormat(currency === 'ETB' ? 'en-ET' : 'en-US', { style: 'currency', currency }).format(value) } catch { return `${value.toFixed(2)} ${currency}` }
+}
+
+/** Totals amounts without mixing currencies, e.g. "$35.00 + ETB 30.00". */
+export function formatTotal(amounts: Array<{ amount: number; currency?: string }>) {
+  const sums = new Map<string, number>()
+  for (const { amount, currency } of amounts) sums.set(currency ?? currentCurrency, (sums.get(currency ?? currentCurrency) ?? 0) + amount)
+  const parts = [...sums].filter(([, sum]) => Math.abs(sum) >= 0.005)
+  return parts.length ? parts.map(([currency, sum]) => formatMoney(sum, currency)).join(' + ') : formatCurrency(0)
+}
+
 export function getEncounterType(patient: Patient): 'inpatient' | 'outpatient' {
   if (patient.encounterType) return patient.encounterType
   return ['admitted', 'observation'].includes(patient.status) ? 'inpatient' : 'outpatient'

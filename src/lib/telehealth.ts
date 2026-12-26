@@ -135,16 +135,19 @@ export const patientPaid = (payment?: Pick<VisitPayment, 'payer'>) => payment?.p
 
 /**
  * What cancelling a visit owes: money back when the patient paid, a withdrawn claim when an insurer or employer was
- * billed, or nothing (no payment, or a patient's late cancellation). The clinic cancelling always counts as in time.
+ * billed (a repayment when they have already settled it), or nothing (no payment, or a patient's late cancellation). The clinic cancelling always counts as in time.
  */
-export function cancellationOutcome(apt: Pick<Appointment, 'onDemand' | 'startsAt' | 'payment'>, by: 'Patient' | 'Staff', now = Date.now()): 'refund' | 'claim' | 'none' {
+export function cancellationOutcome(apt: Pick<Appointment, 'onDemand' | 'startsAt' | 'payment'>, by: 'Patient' | 'Staff', insurerHasPaid = false, now = Date.now()): 'refund' | 'claim' | 'repay' | 'none' {
   if (!apt.payment || !(by === 'Staff' || isRefundable(apt, now))) return 'none'
-  return patientPaid(apt.payment) ? 'refund' : 'claim'
+  return patientPaid(apt.payment) ? 'refund' : insurerHasPaid ? 'repay' : 'claim'
 }
+
+/** What the insurer or employer has already settled on an invoice. */
+export const insurerPaid = (invoices: Invoice[], invoiceId?: string) => (invoices.find((inv) => inv.id === invoiceId)?.payments ?? []).filter((pay) => pay.method === 'Insurer').reduce((sum, pay) => sum + pay.amount, 0)
 
 /** What the patient is told before they confirm cancelling, worded for how the visit was paid. */
 export function patientCancelNotice(apt: Pick<Appointment, 'onDemand' | 'startsAt' | 'payment'>, now = Date.now()) {
-  const outcome = cancellationOutcome(apt, 'Patient', now)
+  const outcome = cancellationOutcome(apt, 'Patient', false, now)
   if (outcome === 'refund') return 'You will get a full refund.'
   if (outcome === 'claim') return `The claim to ${apt.payment?.insurer ?? 'your insurer or employer'} will be withdrawn. You owe nothing.`
   return apt.payment ? 'Less than 2 hours to go: this visit is not refundable.' : 'Nothing has been charged for this visit.'

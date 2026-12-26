@@ -7,7 +7,7 @@
  */
 import { invoiceTotals } from '../data'
 import type { FacilitySettings, Invoice, Patient, SocialChannels } from '../types'
-import { formatCurrency, formatDate } from './format'
+import { formatDate, formatMoney } from './format'
 
 export type ReceiptChannel = 'WhatsApp' | 'Telegram'
 
@@ -96,19 +96,23 @@ export function receiptText({ invoice, patient, settings, channel, itemised, rec
   const totals = invoiceTotals(invoice)
   const paid = (invoice.payments ?? []).filter((pay) => pay.method !== 'Insurer')
   const paidSum = paid.reduce((sum, pay) => sum + pay.amount, 0)
-  const balance = Math.max(0, Math.round((totals.patientPayable - paidSum) * 100) / 100)
+  // A settled invoice owes nothing, even when no separate payment entry was kept.
+  const balance = invoice.status === 'Paid' ? 0 : Math.max(0, Math.round((totals.patientPayable - paidSum) * 100) / 100)
+  const money = (value: number) => formatMoney(value, invoice.currency)
+  const refund = invoice.refund?.to === 'Patient' ? invoice.refund : undefined
   const firstName = patient?.name.split(' ')[0]
   const lines = [
     `${settings.name} · ${invoice.status === 'Paid' ? 'Receipt' : 'Invoice'}`,
     `${invoice.id}${receiptNo ? ` · ${receiptNo}` : ''} · ${formatDate(invoice.issuedAt)}`,
     patient ? `${firstName ? `For ${firstName}` : ''}${patient.mrn ? ` · ${patient.mrn}` : ''}` : '',
     '',
-    ...(itemised ? [...invoice.items.map((item) => `• ${item.description}${item.quantity > 1 ? ` × ${item.quantity}` : ''}: ${formatCurrency(item.quantity * item.unitPrice)}`), ''] : []),
-    `Total: ${formatCurrency(totals.total)} (VAT ${totals.vatRate}% included)`,
-    invoice.discount > 0 ? `Discount or waiver: −${formatCurrency(invoice.discount)}` : '',
-    invoice.insuranceCovered > 0 ? `Covered by ${invoice.insuranceProvider?.split(' · ')[0] ?? 'insurance'}: −${formatCurrency(invoice.insuranceCovered)}` : '',
-    paid.length ? `Paid: ${formatCurrency(paidSum)} by ${[...new Set(paid.map((pay) => pay.method.toLowerCase()))].join(' and ')}` : '',
-    balance > 0 ? `Still to pay: ${formatCurrency(balance)}` : 'Nothing left to pay.',
+    ...(itemised ? [...invoice.items.map((item) => `• ${item.description}${item.quantity > 1 ? ` × ${item.quantity}` : ''}: ${money(item.quantity * item.unitPrice)}`), ''] : []),
+    ...(invoice.discount > 0 ? [`Subtotal: ${money(totals.subtotal)}`, `Discount or waiver: −${money(invoice.discount)}`] : []),
+    `Total: ${money(totals.total)} (VAT ${totals.vatRate}% included)`,
+    invoice.insuranceCovered > 0 ? `Covered by ${invoice.insuranceProvider?.split(' · ')[0] ?? 'insurance'}: −${money(invoice.insuranceCovered)}` : '',
+    paid.length ? `Paid: ${money(paidSum)} by ${[...new Set(paid.map((pay) => pay.method.toLowerCase()))].join(' and ')}` : '',
+    refund ? `Refunded: ${money(refund.amount)} on ${formatDate(refund.at)}` : '',
+    balance > 0 ? `Still to pay: ${money(balance)}` : 'Nothing left to pay.',
     '',
     `Thank you for choosing ${settings.name}.${settings.phone ? ` Questions: ${settings.phone}` : ''}`,
   ]

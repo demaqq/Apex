@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { AlertTriangle, CalendarClock, CalendarPlus, Camera, CheckCircle2, ClipboardList, CreditCard, Download, LogOut, MessageSquareText, Pill, Printer, Send, ShieldCheck, Star, Stethoscope, Timer, UserPlus, Video, X, Zap } from 'lucide-react'
 import { Brand, Button, Chip, DepartmentIcon } from '../components/ui'
 import { downloadHtml, printHtml } from '../lib/diagnostics'
-import { formatCurrency, formatDateTime, relativeTime } from '../lib/format'
+import { formatCurrency, formatMoney, formatDateTime, relativeTime } from '../lib/format'
 import { avsHtml, downscalePhoto, estimatedWait, FREQUENCY, freeSlots, GAD7, onDemandQueue, patientCancelNotice, patientPaid, PAYERS, PHQ9, pharmacies, pharmacyName, priceOf, selfHarmFlag, serviceFor, TELE_CATEGORIES, videoCatalogue } from '../lib/telehealth'
 import { useHospital, type ThreadInput, type VideoVisitRequest } from '../store/HospitalStore'
 import { alreadyProcessed, clearPending, clearReturnParams, markProcessed, PROVIDER_NAME, readPending, returnParams, savePending, startCheckout, useIntegrations, verifyCheckout, type Integrations } from '../lib/integrations'
@@ -500,7 +500,7 @@ function MyVisits({ patient, onFollowUp }: { patient: Patient; onFollowUp: (apt:
             {apt.onDemand && apt.status === 'Scheduled' && <QueueStatus apt={apt} />}
             <div className="portal-row">
               <label className="form-field"><span>Pharmacy</span><select value={apt.pharmacy ?? 'in-house'} onChange={(event) => setVisitPharmacy(apt.id, event.target.value)} aria-label={`Pharmacy for ${apt.id}`}>{places.map((place) => <option key={place.id} value={place.id}>{place.name}</option>)}</select></label>
-              {apt.payment && <span className="record-hint">{patientPaid(apt.payment) ? `Paid ${formatCurrency(apt.payment.amount)} by ${apt.payment.payer.toLowerCase()}` : `${formatCurrency(apt.payment.amount)} billed to ${apt.payment.insurer ?? apt.payment.payer.toLowerCase()}`} · <span className="mono">{apt.payment.reference}</span></span>}
+              {apt.payment && <span className="record-hint">{patientPaid(apt.payment) ? `Paid ${formatMoney(apt.payment.amount, apt.payment.currency)} by ${apt.payment.payer.toLowerCase()}` : `${formatCurrency(apt.payment.amount)} billed to ${apt.payment.insurer ?? apt.payment.payer.toLowerCase()}`} · <span className="mono">{apt.payment.reference}</span></span>}
               {apt.reminders?.sent.length ? <span className="record-hint">Last reminder {relativeTime(apt.reminders.sent[apt.reminders.sent.length - 1].at)}</span> : null}
             </div>
             <footer>
@@ -527,7 +527,7 @@ function PastVisit({ apt, patient, onFollowUp }: { apt: Appointment; patient: Pa
   const html = () => avsHtml(apt, patient, state.settings.name)
   return (
     <article className="portal-visit">
-      <header><div><b>{formatDateTime(apt.startsAt)} · {apt.clinician || 'Video visit'}</b><small>{apt.service ?? 'Video visit'} · {apt.reason}</small></div>{apt.status === 'Cancelled' ? <Chip tone="neutral">Cancelled{apt.payment?.refundedAt ? ' · refunded' : apt.payment?.refundDueAt ? ' · refund due' : apt.payment?.claimWithdrawnAt ? ' · claim withdrawn' : ''}</Chip> : <Chip tone="success">Completed</Chip>}</header>
+      <header><div><b>{formatDateTime(apt.startsAt)} · {apt.clinician || 'Video visit'}</b><small>{apt.service ?? 'Video visit'} · {apt.reason}</small></div>{apt.status === 'Cancelled' ? <Chip tone="neutral">Cancelled{apt.payment?.refundedAt ? ' · refunded' : apt.payment?.refundDueAt ? ' · refund due' : apt.payment?.claimWithdrawnAt ? ' · claim withdrawn' : apt.payment?.repayDueAt ? ' · insurer repaid by the clinic' : ''}</Chip> : <Chip tone="success">Completed</Chip>}</header>
       {s && <div className="portal-avs">
         <span className="detail-heading"><ClipboardList size={13} /> After-visit summary</span>
         <p><b>Diagnosis:</b> {s.diagnosis}</p>

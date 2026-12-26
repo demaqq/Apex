@@ -113,7 +113,8 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFklEQVR
   const booked = pat.locator('.portal-visit', { hasText: 'Palpitations review' });
   await booked.getByRole('button', { name: 'Cancel…' }).click();
   assert(await booked.getByText('You will get a full refund.').count() === 1, 'refund policy shown');
-  await booked.getByRole('button', { name: 'Cancel visit' }).click(); await pat.waitForTimeout(300);
+  await booked.getByRole('button', { name: 'Cancel visit' }).click();
+  await pat.locator('.portal-visit', { hasText: 'Palpitations review' }).getByText(/refund due/).waitFor({ timeout: 5000 }).catch(() => {});
   assert(await pat.locator('.portal-visit', { hasText: 'Palpitations review' }).getByText(/refund due/).count() === 1, 'cancelled, refund due');
 
   // Mental health screening with a safety flag

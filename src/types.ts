@@ -532,6 +532,12 @@ export interface Invoice {
   status: InvoiceStatus
   paidAt?: string
   payments?: Array<{ at: string; by: string; method: 'Cash' | 'Card' | 'Mobile money' | 'Bank transfer' | 'Insurer'; amount: number }>
+  /** Set when the money was taken in another currency than the facility's (online gateway). */
+  currency?: string
+  /** Receipt number of the payment that settled this invoice. */
+  receipt?: string
+  /** Money sent back after a cancelled visit. */
+  refund?: { at: string; amount: number; to: 'Patient' | 'Insurer' }
   /** Receipts sent to the patient's own messaging app (the number itself is kept on the patient, not here). */
   sent?: Array<{ at: string; by: string; channel: 'WhatsApp' | 'Telegram' }>
 }
@@ -604,6 +610,9 @@ export interface VisitPayment {
   refundedAt?: string
   /** Cancelled in time on an insurer or employer claim: the claim was withdrawn, nothing is owed either way. */
   claimWithdrawnAt?: string
+  /** Cancelled after the insurer or employer had already settled: the money is owed back to them. */
+  repayDueAt?: string
+  repaidAt?: string
   /** Paid through an online gateway (verified with the provider before booking). */
   provider?: string
   method?: string

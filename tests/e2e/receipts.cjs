@@ -6,7 +6,7 @@ const base = (process.env.BASE_URL || 'http://localhost:3000');
   const ctx = await b.newContext({ viewport: { width: 1440, height: 1000 } });
   await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(base).origin });
   // Record the links reception opens instead of leaving the app.
-  await ctx.addInitScript(() => { window.__opened = []; window.open = (url) => { window.__opened.push(String(url)); return null } });
+  await ctx.addInitScript(() => { window.__opened = []; window.open = (url) => { if (window.__block) return null; window.__opened.push(String(url)); return { opener: window } } });
   const p = await ctx.newPage(); const errs = []; p.on('pageerror', e => errs.push(e.message)); p.on('console', m => m.type() === 'error' && errs.push(m.text()));
   const as = async (name) => {
     await p.goto(base + '/login', { waitUntil: 'networkidle' }); await p.evaluate(() => { localStorage.removeItem('northstar-careos-session'); sessionStorage.clear() });
@@ -30,6 +30,13 @@ const base = (process.env.BASE_URL || 'http://localhost:3000');
   const preview = await social.locator('.social-preview').innerText();
   assert(preview.includes('https://t.me/northstarhealth') && preview.includes('https://t.me/NorthstarCareBot?start=receipt_whatsapp') && preview.includes('https://facebook.com/northstarhealth'), 'preview shows the follow links with a source code on the bot');
   await social.getByRole('button', { name: 'Save channels' }).click(); await p.waitForTimeout(300);
+  // Saving the profile form, opened before the channels were saved, must leave them alone
+  const facility = p.locator('.panel', { hasText: 'Facility profile' });
+  assert(await facility.getByRole('button', { name: 'Save profile' }).isDisabled(), 'saving channels does not mark the profile as changed');
+  await facility.getByLabel('Phone').fill('+251 11 555 0100');
+  await facility.getByRole('button', { name: 'Save profile' }).click(); await p.waitForTimeout(300);
+  await p.reload({ waitUntil: 'networkidle' });
+  assert(await social.getByLabel('Telegram channel').inputValue() === '@northstarhealth', 'saving the profile keeps the channels');
 
   // 2. Reception checks a patient in and sends the receipt by WhatsApp
   await as('Grace Mwangi');
@@ -52,6 +59,15 @@ const base = (process.env.BASE_URL || 'http://localhost:3000');
   await dlg.getByRole('button', { name: 'Open WhatsApp' }).click();
   assert(/asked to get it on WhatsApp/.test(await dlg.getByRole('alert').innerText()), 'patient consent required');
   await dlg.getByText(/The patient asked to get it on WhatsApp/).click();
+  await dlg.getByRole('radio', { name: 'Telegram' }).click();
+  assert(!(await dlg.locator('.consent-row input').isChecked()), 'consent for WhatsApp is not reused for Telegram');
+  await dlg.getByRole('radio', { name: 'WhatsApp' }).click();
+  await dlg.getByText(/The patient asked to get it on WhatsApp/).click();
+  await p.evaluate(() => { window.__block = true });
+  await dlg.getByRole('button', { name: 'Open WhatsApp' }).click(); await p.waitForTimeout(200);
+  assert(/blocked the new window/.test(await dlg.getByRole('alert').innerText()) && (await dlg.getByRole('link', { name: 'Open WhatsApp here' }).getAttribute('href')).startsWith('https://wa.me/251911234567'), 'a blocked window is reported, with a link instead');
+  assert(await p.locator('.receipt-item', { hasText: 'Selamawit Hailu' }).getByText('WhatsApp').count() === 0, 'nothing logged as sent while blocked');
+  await p.evaluate(() => { window.__block = false });
   await dlg.getByRole('button', { name: 'Open WhatsApp' }).click(); await p.waitForTimeout(300);
   let urls = await opened();
   assert(urls.length === 1 && urls[0].startsWith('https://wa.me/251911234567?text='), 'WhatsApp opens the patient’s chat with the message');

@@ -16,7 +16,10 @@ export function SendReceipt({ invoiceId, onClose }: { invoiceId: string; onClose
   const [itemised, setItemised] = useState(false)
   const [consent, setConsent] = useState(false)
   const [error, setError] = useState('')
-  const receiptNo = patient?.visit?.invoiceId === invoiceId ? patient.visit.receipt : undefined
+  /** The link to offer when the browser blocked the new window. */
+  const [blocked, setBlocked] = useState('')
+  // Only a settled invoice has a receipt number (older records keep it on the visit).
+  const receiptNo = invoice?.status === 'Paid' ? invoice.receipt ?? (patient?.visit?.invoiceId === invoiceId ? patient.visit.receipt : undefined) : undefined
   const text = useMemo(() => invoice ? receiptText({ invoice, patient, settings: state.settings, channel, itemised, receiptNo }) : '', [invoice, patient, state.settings, channel, itemised, receiptNo])
   const follow = followLinks(state.settings.social, 'receipt')
   if (!invoice) return null
@@ -25,24 +28,34 @@ export function SendReceipt({ invoiceId, onClose }: { invoiceId: string; onClose
     try { await navigator.clipboard.writeText(text); return true } catch { return false }
   }
 
+  const contact = () => channel === 'WhatsApp'
+    ? { phone: patient?.phone ? undefined : phone.trim() }
+    : { telegram: (telegram.trim() && tgUsername(telegram)) || undefined }
+
   const send = async () => {
-    setError('')
+    setError(''); setBlocked('')
     if (!consent) { setError(`Confirm the patient asked to get it on ${channel}.`); return }
+    let url: string
+    let copied: Promise<boolean> | null = null
     if (channel === 'WhatsApp') {
       const digits = waDigits(phone)
       if (!digits) { setError('Enter the patient’s WhatsApp number, e.g. 0911 234 567 or +251 911 234 567.'); return }
-      window.open(whatsappUrl(digits, text), '_blank', 'noopener')
-      recordReceiptSent(invoice.id, 'WhatsApp', { phone: patient?.phone ? undefined : phone.trim() })
+      url = whatsappUrl(digits, text)
     } else {
       const name = telegram.trim() ? tgUsername(telegram) : null
       if (telegram.trim() && !name) { setError('That is not a Telegram username. Use letters, digits and _ (e.g. @abebe_k), or leave it blank to pick the contact in Telegram.'); return }
-      if (name) {
-        const copied = await copy()
-        notify(copied ? 'Receipt copied. Paste it in the Telegram chat' : 'Copy the receipt text, then paste it in the chat', 'info')
-      }
-      window.open(telegramUrl(name, text, state.settings.social), '_blank', 'noopener')
-      recordReceiptSent(invoice.id, 'Telegram', { telegram: name && name !== patient?.telegram ? name : undefined })
+      if (name) copied = copy()
+      url = telegramUrl(name, text, state.settings.social)
     }
+    // Opened straight from the click: after waiting for the clipboard, Safari would block it.
+    const opened = window.open(url, '_blank')
+    if (opened) { try { opened.opener = null } catch { /* already on the other site */ } }
+    const onClipboard = copied ? await copied : true
+    // Nothing is logged as sent until a chat has really opened.
+    if (!opened) { setBlocked(url); return }
+    recordReceiptSent(invoice.id, channel, contact())
+    if (!onClipboard) { setError('Telegram is open, but the text could not be copied. Select the message above, copy it and paste it in the chat.'); return }
+    if (copied) notify('Receipt copied. Paste it in the Telegram chat', 'info')
     onClose()
   }
 
@@ -50,7 +63,7 @@ export function SendReceipt({ invoiceId, onClose }: { invoiceId: string; onClose
   return (
     <Modal open onClose={onClose} title={`Send ${invoice.status === 'Paid' ? 'receipt' : 'invoice'} ${invoice.id}`} subtitle={patient ? `${patient.name} · ${patient.mrn}` : undefined} size="md">
       <div className="segmented chart-seg" role="radiogroup" aria-label="Send by">
-        {(['WhatsApp', 'Telegram'] as ReceiptChannel[]).map((item) => <button key={item} type="button" role="radio" aria-checked={channel === item} className={channel === item ? 'on' : ''} onClick={() => { setChannel(item); setError('') }}>{item === 'WhatsApp' ? <MessageCircle size={13} /> : <Send size={13} />}{item}</button>)}
+        {(['WhatsApp', 'Telegram'] as ReceiptChannel[]).map((item) => <button key={item} type="button" role="radio" aria-checked={channel === item} className={channel === item ? 'on' : ''} onClick={() => { if (item !== channel) { setChannel(item); setConsent(false); setBlocked('') } setError('') }}>{item === 'WhatsApp' ? <MessageCircle size={13} /> : <Send size={13} />}{item}</button>)}
       </div>
       <div className="form-grid form-grid-2 receipt-send-form">
         {channel === 'WhatsApp'
@@ -63,6 +76,7 @@ export function SendReceipt({ invoiceId, onClose }: { invoiceId: string; onClose
       {follow.length === 0 && <p className="record-hint">{can('manage') ? 'Add your Telegram and WhatsApp channels in Admin › Facility so every receipt invites the patient to follow you.' : 'Ask the administrator to add the hospital’s Telegram and WhatsApp channels, so receipts invite patients to follow them.'}</p>}
       {last && <p className="record-hint">Last sent by {last.channel} {formatDateTime(last.at)} by {last.by}.</p>}
       <label className="check-row consent-row"><input type="checkbox" checked={consent} onChange={(event) => { setConsent(event.target.checked); setError('') }} /><span>The patient asked to get it on {channel}, on their own {channel === 'WhatsApp' ? 'number' : 'account'}</span></label>
+      {blocked && <div className="inline-error" role="alert"><AlertTriangle size={16} /><span>The browser blocked the new window, so nothing was sent. <a href={blocked} target="_blank" rel="noreferrer" onClick={() => { recordReceiptSent(invoice.id, channel, contact()); setTimeout(onClose) }}>Open {channel} here</a></span></div>}
       {error && <div className="inline-error" role="alert"><AlertTriangle size={16} />{error}</div>}
       <div className="modal-footer">
         <Button variant="ghost" onClick={onClose}>Cancel</Button>

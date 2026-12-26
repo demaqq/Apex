@@ -4,7 +4,7 @@ import { motion } from 'framer-motion'
 import { AlertTriangle, Banknote, CheckCircle2, ClipboardPlus, CreditCard, Hourglass, Printer, Receipt, Search, Send, Siren, Smartphone, Sparkles, UserPlus, Wallet } from 'lucide-react'
 import { Button, Chip, EmptyState, EsiBadge, Metric, Modal, PageHeader, Panel, PersonCell } from '../components/ui'
 import { calculateEsi, departmentById, esiLabels, vatIn } from '../data'
-import { formatCurrency, formatTime, minutesSince } from '../lib/format'
+import { formatCurrency, formatTime, formatTotal, minutesSince } from '../lib/format'
 import { useNow } from '../lib/hooks'
 import { BILLING_TONE, DEFAULT_FEES, opdDepartments, PAYERS, payerCover, VISIT_LABEL, visitCharges } from '../lib/reception'
 import { useHospital } from '../store/HospitalStore'
@@ -27,7 +27,8 @@ export default function FrontDesk() {
   const unpaidOrders = state.orders.filter((order) => order.billing === 'Unpaid')
   const cashier = state.patients.filter((patient) => patient.status === 'awaiting-payment' || unpaidOrders.some((order) => order.patientId === patient.id))
   const checkedIn = state.patients.filter((patient) => patient.visit && new Date(patient.visit.checkedInAt).getTime() >= startOfDay.getTime())
-  const takings = state.invoices.flatMap((inv) => inv.payments ?? []).filter((pay) => pay.method !== 'Insurer' && new Date(pay.at).getTime() >= startOfDay.getTime()).reduce((sum, pay) => sum + pay.amount, 0)
+  // Money already refunded to the patient is not part of the day's takings.
+  const takings = formatTotal(state.invoices.filter((inv) => inv.refund?.to !== 'Patient').flatMap((inv) => (inv.payments ?? []).map((pay) => ({ ...pay, currency: inv.currency }))).filter((pay) => pay.method !== 'Insurer' && new Date(pay.at).getTime() >= startOfDay.getTime()))
   const canTriage = can('triage')
   const canRegister = can('register')
 
@@ -39,7 +40,7 @@ export default function FrontDesk() {
         <Metric label="Checked in today" value={checkedIn.length} detail={`${checkedIn.filter((p) => p.visit?.type === 'OPD').length} OPD · ${checkedIn.filter((p) => p.visit?.type === 'Investigation').length} lab / imaging`} icon={UserPlus} tone="teal" />
         <Metric label="At the cashier" value={cashier.length} detail="Waiting to pay before they can continue" icon={Wallet} tone="amber" />
         <Metric label="Sent to triage" value={awaiting.length} detail={awaiting[0] ? `Longest wait ${minutesSince(awaiting[0].arrival, now)} min` : 'Queue clear'} icon={Hourglass} tone="blue" />
-        <Metric label="Taken today" value={formatCurrency(takings)} detail="Cash, card and mobile money" icon={Receipt} tone="coral" />
+        <Metric label="Taken today" value={takings} detail="Cash, card and mobile money" icon={Receipt} tone="coral" />
       </div>
 
       {canRegister && <CheckInPanel />}
@@ -138,7 +139,7 @@ function CheckInPanel() {
   const [waiverReason, setWaiverReason] = useState('')
   const [method, setMethod] = useState<Method>('Cash')
   const [error, setError] = useState('')
-  const [done, setDone] = useState<{ queueNo: string; name: string; type: VisitType; department: string; paid: string } | null>(null)
+  const [done, setDone] = useState<{ queueNo: string; invoiceId: string; name: string; type: VisitType; department: string; paid: string } | null>(null)
 
   const existing = existingId ? state.patients.find((p) => p.id === existingId) : undefined
   const matches = useMemo(() => {
@@ -167,15 +168,13 @@ function CheckInPanel() {
     if (type !== 'Investigation' && complaint.trim().length < 3) { setError('Enter the reason for the visit.'); return }
     if (payer === 'Fee waiver' && waiverReason.trim().length < 4) { setError('Give the reason for the fee waiver (e.g. letter from the kebele).'); return }
     if ((payer === 'CBHI' || payer === 'Health insurance (EHIS)' || payer === 'Private insurance' || payer === 'Employer / credit') && payerRef.trim().length < 3) { setError(`Enter the ${payer === 'Employer / credit' ? 'company or agreement number' : 'membership number'}.`); return }
-    const queueNo = receptionCheckIn({
+    const { queueNo, invoiceId } = receptionCheckIn({
       patientId: existing?.id, name: name.trim(), age: Number(age), sex, phone, complaint: complaint.trim() || tests.join(', '), type, department: effectiveDept, tests: type === 'Investigation' ? tests : undefined,
       payer, payerRef: payerRef.trim() || undefined, payment: payer === 'Fee waiver' ? 'Waived' : payment, method, waiverReason: waiverReason.trim() || undefined,
     })
-    setDone({ queueNo, name: existing?.name ?? name.trim(), type, department: departmentById(state.departments, effectiveDept).name, paid: payer === 'Fee waiver' ? 'Fee waived' : share <= 0 ? `Covered by ${payer}` : payment === 'Paid' ? `Paid ${formatCurrency(share)} by ${method.toLowerCase()}` : payment === 'Deferred' ? 'Emergency — bill later' : `${formatCurrency(share)} to pay at the cashier` })
+    setDone({ queueNo, invoiceId, name: existing?.name ?? name.trim(), type, department: departmentById(state.departments, effectiveDept).name, paid: payer === 'Fee waiver' ? 'Fee waived' : share <= 0 ? `Covered by ${payer}` : payment === 'Paid' ? `Paid ${formatCurrency(share)} by ${method.toLowerCase()}` : payment === 'Deferred' ? 'Emergency — bill later' : `${formatCurrency(share)} to pay at the cashier` })
     reset()
   }
-
-  const doneInvoice = done ? state.patients.find((p) => p.visit?.queueNo === done.queueNo)?.visit?.invoiceId : undefined
 
   return (
     <Panel title="Check in a patient">
@@ -239,7 +238,7 @@ function CheckInPanel() {
             <em>{done.paid}</em>
             {state.settings.social?.onTicket && <FollowQr social={state.settings.social} />}
           </div>
-          <div className="modal-footer"><Button variant="ghost" icon={Printer} onClick={() => window.print()}>Print</Button>{doneInvoice && <Button variant="secondary" icon={Send} onClick={() => { setSending(doneInvoice); setDone(null) }}>Send receipt</Button>}<Button onClick={() => setDone(null)}>Next patient</Button></div>
+          <div className="modal-footer"><Button variant="ghost" icon={Printer} onClick={() => window.print()}>Print</Button><Button variant="secondary" icon={Send} onClick={() => { setSending(done.invoiceId); setDone(null) }}>Send receipt</Button><Button onClick={() => setDone(null)}>Next patient</Button></div>
         </Modal>
       )}
       {sending && <SendReceipt invoiceId={sending} onClose={() => setSending(null)} />}
