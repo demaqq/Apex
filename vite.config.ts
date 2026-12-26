@@ -9,6 +9,7 @@ import { defineConfig, loadEnv, type Plugin } from 'vite'
  * which needs inline scripts for hot reload.
  */
 const securityHeaders = (apiBase: string): Plugin => {
+  // Vite's .env files are loaded after the config module itself, so resolve them inside defineConfig.
   const apiOrigin = (() => { try { return apiBase ? new URL(apiBase).origin : '' } catch { return '' } })()
   const csp = [
     "default-src 'self'",
