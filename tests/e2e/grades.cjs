@@ -64,6 +64,7 @@ const base = (process.env.BASE_URL || 'http://localhost:3000');
 
   // Roster and adding staff
   await p.goto(base + '/staff', { waitUntil: 'networkidle' });
+  await p.locator('tr', { hasText: 'Getachew Worku' }).first().waitFor();
   for (const [who, g] of [['Getachew Worku', 'Professor'], ['Henok Girma', 'Chief resident'], ['Bethlehem Kassa', 'Resident (R1)'], ['Lidya Tadesse', 'GP'], ['Martha Bekele', 'Super-specialist']]) assert(await p.locator('tr', { hasText: who }).getByText(new RegExp(g.replace(/[()]/g, '\\$&'))).count() >= 1, `roster shows ${who} as ${g}`);
   await as('Elena Rossi');
   await p.goto(base + '/admin', { waitUntil: 'networkidle' });

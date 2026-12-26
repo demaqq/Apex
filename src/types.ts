@@ -363,12 +363,14 @@ export interface ClinicalOrder {
   createdAt: string
   createdBy: string
   result?: string
-  /** The laboratory result form. `result` keeps the same content as one line of text. */
+  /** The laboratory result or imaging report form. `result` keeps the same content as one line of text. */
   report?: LabReport
   /** Outpatient orders must be paid at reception before the test is done. */
   billing?: BillingState
   /** Images attached by radiology (or outside films), newest last. Full-size copies live in IndexedDB. */
   images?: OrderImage[]
+  /** When the images were taken and by whom. */
+  acquired?: { by: string; at: string }
 }
 
 export interface LabReport {

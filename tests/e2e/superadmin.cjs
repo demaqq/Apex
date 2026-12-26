@@ -87,7 +87,7 @@ const base = (process.env.BASE_URL || 'http://localhost:3000');
   await row.getByRole('button', { name: 'Mark received by partner' }).click(); await p.waitForTimeout(200);
   await row.getByRole('button', { name: 'Record returned result' }).click();
   await p.getByRole('dialog').locator('textarea').fill('No FDG-avid disease. Report returned by Meskel Imaging Centre.');
-  await p.getByRole('dialog').getByRole('button', { name: /Verify & release/ }).click(); await p.waitForTimeout(300);
+  await p.getByRole('dialog').getByRole('button', { name: 'Save result' }).click(); await p.waitForTimeout(300);
 
   // Referral to another hospital
   await p.goto(base + '/dashboard', { waitUntil: 'networkidle' });

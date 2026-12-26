@@ -1,16 +1,17 @@
 import { useState } from 'react'
 import { motion } from 'framer-motion'
 import { Download, Eye, FileCheck2, FlaskConical, Play, Plus, Printer, ScanLine, Siren, Truck } from 'lucide-react'
+import { ImagingReportModal } from '../components/ImagingReport'
 import { LabReportModal } from '../components/LabResult'
-import { canVerifyLab } from '../lib/labForms'
+import { canVerifyReport } from '../lib/labForms'
 import { OrderModal, ResultModal } from '../components/ClinicalModals'
-import { Button, Chip, DetailGrid, EmptyState, FilterSelect, Metric, Modal, OrderStepper, PageHeader, Panel, PersonCell, SearchField, Tabs } from '../components/ui'
+import { Button, Chip, EmptyState, FilterSelect, Metric, Modal, OrderStepper, PageHeader, Panel, PersonCell, SearchField, Tabs } from '../components/ui'
 import { CatalogueEditor } from '../components/CatalogueEditor'
 import { RequestFormModal } from '../components/RequestForm'
 import { AttachImagesButton, canAttachImages, ImageStrip } from '../components/OrderImages'
 import { stagesFor, canAdvanceOrder, needsResult, orderStage } from '../lib/clinical'
 import { catalogueItem, imagingChecks, isSentOut, LAB_SECTIONS, labSectionOf, MODALITIES, modalityOf, sentOutLabel } from '../lib/diagnostics'
-import { downloadCsv, formatDateTime, formatWait, relativeTime, today } from '../lib/format'
+import { downloadCsv, formatWait, relativeTime, today } from '../lib/format'
 import { matches, useNow, usePatients } from '../lib/hooks'
 import { useHospital } from '../store/HospitalStore'
 import { isElectronic } from '../lib/network'
@@ -24,7 +25,7 @@ const REJECT_REASONS = ['Haemolysed', 'Clotted', 'Insufficient volume', 'Unlabel
 
 const COPY: Record<Kind, { eyebrow: string; title: string; description: string; group: string; noun: string; nouns: string; request: string; icon: typeof FlaskConical }> = {
   Laboratory: { eyebrow: 'Diagnostics · Clinical laboratory', title: 'Laboratory', description: 'Specimens by section, from sample to verified result in the patient’s record.', group: 'Section', noun: 'test', nouns: 'tests', request: 'Request tests', icon: FlaskConical },
-  Imaging: { eyebrow: 'Diagnostics · Radiology & imaging', title: 'Imaging', description: 'X-ray, ultrasound, CT, MRI, PET-CT and more: safety checks, scheduling, reporting and images back to the record.', group: 'Modality', noun: 'study', nouns: 'studies', request: 'Request imaging', icon: ScanLine },
+  Imaging: { eyebrow: 'Diagnostics · Radiology & imaging', title: 'Imaging', description: 'X-ray, ultrasound, CT, MRI, PET-CT and more: safety checks, reports and images back to the record.', group: 'Modality', noun: 'study', nouns: 'studies', request: 'Request imaging', icon: ScanLine },
 }
 
 export default function DiagnosticsView({ kind }: { kind: Kind }) {
@@ -50,7 +51,8 @@ export default function DiagnosticsView({ kind }: { kind: Kind }) {
   const ofKind = state.orders.filter((order) => order.kind === kind)
   const inHouse = ofKind.filter((order) => !isSentOut(order))
   const sentOut = ofKind.filter(isSentOut)
-  const toVerify = (order: ClinicalOrder) => !imaging && !isSentOut(order) && order.status === 'in-progress' && Boolean(order.result)
+  const mayVerify = canVerifyReport(kind, currentRole, level)
+  const toVerify = (order: ClinicalOrder) => !isSentOut(order) && order.status === 'in-progress' && Boolean(order.result)
   const active = inHouse.filter((order) => order.status !== 'completed')
   const source = view === 'sent-out' ? sentOut : inHouse
   const filtered = source
@@ -76,7 +78,7 @@ export default function DiagnosticsView({ kind }: { kind: Kind }) {
     if (!currentRole || !canAdvanceOrder(order, currentRole)) return <>{print}{result ?? <span className="muted-text">{stage === stages.length - 1 ? 'Complete' : isSentOut(order) ? 'Awaiting outside result' : `Awaiting ${imaging ? 'imaging' : 'laboratory'}`}</span>}</>
     const reject = !imaging && !isSentOut(order) && stage <= 1 && currentRole === 'laboratory' ? <Button size="sm" variant="ghost" onClick={() => setRejecting(order)}>Reject sample</Button> : null
     // A result waiting for verification opens with its values, so whoever verifies has seen them.
-    if (toVerify(order)) return <>{result}<Button size="sm" variant={canVerifyLab(currentRole, level) ? 'primary' : 'secondary'} icon={FileCheck2} onClick={() => setReporting(order)}>{canVerifyLab(currentRole, level) ? 'Check & verify' : 'Edit result'}</Button></>
+    if (toVerify(order) && currentRole !== 'radiographer') return <>{result}<Button size="sm" variant={mayVerify ? 'primary' : 'secondary'} icon={FileCheck2} onClick={() => setReporting(order)}>{mayVerify ? 'Check & verify' : imaging ? 'Edit report' : 'Edit result'}</Button></>
     return <>{print}{reject}{needsResult(order, currentRole)
       ? <Button size="sm" icon={FileCheck2} onClick={() => setReporting(order)}>{isElectronic(order.externalProviderId) ? 'Record returned result' : isSentOut(order) ? 'Enter outside result' : imaging ? 'Report' : 'Enter result'}</Button>
       : stage < stages.length - 1 ? <Button size="sm" variant={stage === stages.length - 2 ? 'primary' : 'secondary'} icon={Play} onClick={() => advanceOrder(order.id)}>Mark {stages[stage + 1].toLowerCase()}</Button> : null}{result}</>
@@ -92,8 +94,8 @@ export default function DiagnosticsView({ kind }: { kind: Kind }) {
         </>} />
 
       <div className="metrics-grid">
-        <Metric label={imaging ? 'To schedule or scan' : 'Waiting for a result'} value={active.filter((order) => imaging ? order.status === 'ordered' : !order.result).length} detail={imaging ? 'Requested, not yet scanned' : 'Requested or sample taken'} icon={Icon} tone="amber" />
-        <Metric label={imaging ? 'Scanned, to report' : 'To verify'} value={active.filter((order) => imaging ? order.status === 'in-progress' : toVerify(order)).length} detail={imaging ? 'Acquired or in progress' : 'Result entered, not yet verified'} icon={Play} tone="blue" />
+        <Metric label={imaging ? 'To scan' : 'Waiting for a result'} value={active.filter((order) => imaging ? orderStage(order) === 0 : !order.result).length} detail={imaging ? 'Requested, no images yet' : 'Requested or sample taken'} icon={Icon} tone="amber" />
+        <Metric label={imaging ? 'To report or verify' : 'To verify'} value={active.filter((order) => imaging ? orderStage(order) > 0 : toVerify(order)).length} detail={imaging ? 'Images taken, report not final' : 'Result entered, not yet verified'} icon={Play} tone="blue" />
         <Metric label="Emergent" value={active.filter((order) => order.priority === 'emergent').length} detail="Open emergent requests" icon={Siren} tone="coral" />
         <Metric label="Sent out" value={sentOut.filter((order) => order.status !== 'completed').length} detail={`Awaiting an outside result · longest in-house wait ${oldest ? formatWait(oldest.createdAt, now) : '—'}`} icon={Truck} tone="teal" />
       </div>
@@ -109,7 +111,7 @@ export default function DiagnosticsView({ kind }: { kind: Kind }) {
           {view === 'sent-out' && <p className="table-footnote admin-note">{imaging ? 'Studies' : 'Tests'} not available here. The patient takes the printed request to an outside {imaging ? 'imaging centre' : 'laboratory'}; enter the result when it comes back. Electronic exchange with partner hospitals and diagnostic centres is planned.</p>}
           <div className="table-toolbar">
             <SearchField value={query} onChange={setQuery} placeholder={`Search ${copy.nouns}, patients or clinicians…`} />
-            <FilterSelect label="All statuses" value={status} onChange={setStatus} options={[{ value: 'active', label: 'Open' }, { value: 'ordered', label: 'Requested' }, { value: 'in-progress', label: 'In progress' }, ...(imaging ? [] : [{ value: 'verify', label: 'To verify' }]), { value: 'completed', label: 'Complete' }]} />
+            <FilterSelect label="All statuses" value={status} onChange={setStatus} options={[{ value: 'active', label: 'Open' }, { value: 'ordered', label: 'Requested' }, { value: 'in-progress', label: 'In progress' }, { value: 'verify', label: 'To verify' }, { value: 'completed', label: 'Complete' }]} />
           </div>
           <div className="chip-filter" role="group" aria-label={copy.group}>
             <button type="button" className={group === 'All' ? 'on' : ''} onClick={() => setGroup('All')}>All<small>{source.filter((order) => order.status !== 'completed').length}</small></button>
@@ -159,15 +161,7 @@ export default function DiagnosticsView({ kind }: { kind: Kind }) {
       )}
       {reporting && <ResultModal order={reporting} open onClose={() => setReporting(null)} />}
       {viewing && !imaging && <LabReportModal order={viewing} onClose={() => setViewing(null)} />}
-      {viewing && imaging && (
-        <Modal open onClose={() => setViewing(null)} title={viewing.title} subtitle={`${viewing.id} · ${patients.get(viewing.patientId)?.name ?? ''}`} size="md">
-          <DetailGrid items={[['Patient', patients.get(viewing.patientId)?.name], ['MRN', patients.get(viewing.patientId)?.mrn], ['Priority', viewing.priority], ['Requested', `${formatDateTime(viewing.createdAt)} · ${viewing.createdBy}`], ...(isSentOut(viewing) ? [['Done at', sentOutLabel(viewing, state.providers, state.network)] as [string, string]] : []), ]} />
-          <h3 className="detail-heading">{orderStage(viewing) === stagesFor(viewing).length - 1 ? 'Verified result' : 'Result (awaiting verification)'}</h3>
-          <p className="result-text">{viewing.result ?? 'No result text recorded.'}</p>
-          {imaging && <ImageStrip order={viewing} />}
-          <div className="modal-footer"><span /><Button variant="secondary" onClick={() => setViewing(null)}>Close</Button></div>
-        </Modal>
-      )}
+      {viewing && imaging && <ImagingReportModal order={viewing} onClose={() => setViewing(null)} />}
     </motion.div>
   )
 }

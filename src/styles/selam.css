@@ -1328,3 +1328,18 @@ html:has(.modal-backdrop), html:has(.modal-backdrop) body { overflow: hidden; }
   .lab-footer .button { flex: 1; }
   .modal-footer { flex-wrap: wrap; }
 }
+
+/* ---------- Imaging report form ---------- */
+.finding { display: grid; gap: 5px; padding: 8px 0; border-bottom: 1px solid var(--line-soft); }
+.finding:last-child { border-bottom: 0; }
+.finding > div { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 26px; }
+.finding label { color: var(--ink); font-size: 13.5px; font-weight: 600; }
+.finding textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: var(--ink); font: inherit; font-size: 14px; line-height: 1.45; resize: vertical; }
+.finding .text-button { padding: 4px 12px; border: 1px solid var(--line); border-radius: 999px; background: transparent; color: var(--accent-text); font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.urgent-check { display: flex; align-items: center; gap: 9px; margin: 10px 0; color: var(--ink); font-size: 13.5px; }
+.report-findings { margin: 6px 0; font-size: 13px; }
+.report-findings summary { color: var(--accent-text); font-weight: 600; cursor: pointer; }
+.report-findings dl { display: grid; gap: 6px; margin: 8px 0 0; }
+.report-findings dt { color: var(--muted); font-size: 12px; }
+.report-findings dd { margin: 0; color: var(--ink); }
+@media (max-width: 700px) { .finding textarea { font-size: 16px; } .finding .text-button { min-height: 36px; } }

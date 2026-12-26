@@ -40,12 +40,11 @@ const base = (process.env.BASE_URL || 'http://localhost:3000');
     await p.keyboard.press('Escape'); await p.waitForTimeout(200);
   }
 
-  // Radiographer: schedule and acquire, but not report
+  // Radiographer: take the images, but not report
   await as('Dawit Tesfaye');
   assert(p.url().endsWith('/imaging'), 'radiographer lands on imaging');
   const row = () => p.locator('tbody tr', { hasText: 'Portable chest X-ray' });
-  await row().getByRole('button', { name: 'Mark scheduled' }).click(); await p.waitForTimeout(300);
-  await row().getByRole('button', { name: 'Mark acquired' }).click(); await p.waitForTimeout(300);
+  await row().getByRole('button', { name: 'Mark images taken' }).click(); await p.waitForTimeout(300);
   assert(await row().getByRole('button', { name: /Report/ }).count() === 0, 'radiographer cannot report');
   assert(await row().getByText('Awaiting imaging').count() === 1, 'study waits for the radiologist');
   assert(await row().getByRole('button', { name: 'Images' }).count() === 1, 'radiographer can attach images');
@@ -55,8 +54,8 @@ const base = (process.env.BASE_URL || 'http://localhost:3000');
   // Radiologist reports it
   await as('Leah Morgan');
   await row().getByRole('button', { name: 'Report' }).click();
-  await p.getByRole('dialog').locator('textarea').fill('Right lower zone consolidation. No effusion.');
-  await p.getByRole('dialog').getByRole('button', { name: /Verify & release/ }).click(); await p.waitForTimeout(300);
+  await p.getByRole('dialog').getByLabel(/^Impression/).fill('Right lower zone consolidation. No effusion.');
+  await p.getByRole('dialog').getByRole('button', { name: 'Save & verify' }).click(); await p.waitForTimeout(300);
   await p.locator('.table-toolbar select').selectOption('completed');
   assert(await row().getByRole('button', { name: 'Result' }).count() === 1, 'radiologist reports the study');
 

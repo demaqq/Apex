@@ -72,7 +72,9 @@ export function imagingChecks(patient: Patient | undefined, modality: Modality, 
   const out: Array<{ text: string; tone: 'danger' | 'warning' | 'neutral' }> = []
   const record = `${patient.history} ${patient.riskFactors.join(' ')}`
   const contrast = ['CT', 'MRI', 'Fluoroscopy', 'Interventional', 'PET-CT'].includes(modality)
-  const renal = orders.some((order) => order.patientId === patient.id && order.result && /creatinine|\bcr\b|egfr/i.test(order.title + order.result) && /high|raised|elevated/i.test(order.result)) || /kidney|renal/i.test(record)
+  const renal = orders.some((order) => order.patientId === patient.id && (order.report
+    ? order.report.rows.some((row) => (row.label === 'Creatinine' && row.flag.endsWith('high')) || (row.label === 'eGFR' && row.flag.endsWith('low')))
+    : order.result && /creatinine|\bcr\b|egfr/i.test(order.title + order.result) && /high|raised|elevated/i.test(order.result))) || /kidney|renal/i.test(record)
   if (contrast && renal) out.push({ text: 'Kidney function: check before contrast', tone: 'danger' })
   patient.allergies.filter((allergy) => /contrast|iodine|gadolinium/i.test(allergy)).forEach((allergy) => out.push({ text: `Allergy: ${allergy}`, tone: 'danger' }))
   if (modality === 'MRI') out.push(/pacemaker|implant|cochlear|metal|shrapnel|clip/i.test(record) ? { text: 'Implant on record: MRI safety review', tone: 'danger' } : { text: 'MRI safety questionnaire', tone: 'warning' })

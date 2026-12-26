@@ -21,6 +21,11 @@ export interface LabField {
   normal?: string[]
   /** Shown only once another line has one of these values. */
   when?: { key: string; is: string[] }
+  /** The sentence written when this structure is normal (imaging). */
+  normalText?: string
+  /** Not every study includes it, so it is never filled as normal together with the rest. */
+  optional?: boolean
+  sex?: 'Male' | 'Female'
 }
 
 export interface LabTemplate { id: string; title: string; match: RegExp; not?: RegExp; fields: LabField[] }
@@ -190,8 +195,9 @@ export const labSummary = (rows: LabRow[], comment: string) => [
   comment.trim(),
 ].filter(Boolean).join(rows.length ? '. ' : '')
 
-/** Students and interns enter results; someone qualified verifies them. */
-export function canVerifyLab(role: string | null, level?: string | null) {
+/** Students and interns enter results and residents write reports; someone qualified verifies them. */
+export function canVerifyReport(kind: ClinicalOrder['kind'], role: string | null, level?: string | null) {
+  if (kind === 'Imaging') return role === 'diagnostics' && level !== 'Radiology resident'
   if (role !== 'laboratory') return false
   const step = LADDERS.Laboratory.find((item) => item.id === level)
   return !step || step.rank >= 3
@@ -200,8 +206,8 @@ export function canVerifyLab(role: string | null, level?: string | null) {
 export const specimenOf = (order: Pick<ClinicalOrder, 'title' | 'kind'>, catalogue: InvestigationItem[]) => catalogueItem(order, catalogue)?.specimen
   ?? (/gas/i.test(order.title) ? 'Arterial blood' : /blood culture/i.test(order.title) ? 'Blood' : 'Venous blood')
 
-const when = (iso?: string) => iso ? new Date(iso).toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : ''
-const FLAG_TEXT: Record<LabFlag, string> = { '': '', low: 'L', high: 'H', 'critical low': 'LL · critical', 'critical high': 'HH · critical', abnormal: 'Abnormal' }
+export const when = (iso?: string) => iso ? new Date(iso).toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : ''
+export const FLAG_TEXT: Record<LabFlag, string> = { '': '', low: 'L', high: 'H', 'critical low': 'LL · critical', 'critical high': 'HH · critical', abnormal: 'Abnormal' }
 
 export interface LabReportInput { facility: FacilitySettings; patient: Patient; order: ClinicalOrder; catalogue: InvestigationItem[]; outside?: string; blank?: boolean }
 

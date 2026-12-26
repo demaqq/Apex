@@ -2,7 +2,7 @@ import { useMemo, useState, type KeyboardEvent } from 'react'
 import { AlertTriangle, Check, Download, FileCheck2, FlaskConical, Info, Printer, Table2 } from 'lucide-react'
 import { sentOutLabel, downloadHtml, printHtml } from '../lib/diagnostics'
 import { downloadCsv, formatDateTime } from '../lib/format'
-import { ADULT_AGE, canVerifyLab, fieldId, flagOf, isNumber, isShown, labFormFor, labReportCsv, labReportHtml, labRows, rangeText, reportRows, type LabFlag } from '../lib/labForms'
+import { ADULT_AGE, canVerifyReport, fieldId, flagOf, isNumber, isShown, labFormFor, labReportCsv, labReportHtml, labRows, rangeText, reportRows, type LabFlag } from '../lib/labForms'
 import { useHospital } from '../store/HospitalStore'
 import type { ClinicalOrder } from '../types'
 import { Button, Chip, Modal } from './ui'
@@ -11,13 +11,22 @@ import { Button, Chip, Modal } from './ui'
 const QUICK_NORMAL = ['stool', 'urinalysis']
 
 const FLAG_LABEL: Record<Exclude<LabFlag, ''>, string> = { low: 'Low', high: 'High', 'critical low': 'Critical low', 'critical high': 'Critical high', abnormal: 'Abnormal' }
-function Flag({ flag }: { flag: LabFlag }) {
+export function Flag({ flag }: { flag: LabFlag }) {
   return flag ? <Chip tone={flag.startsWith('critical') ? 'danger' : 'warning'}>{FLAG_LABEL[flag]}</Chip> : null
+}
+
+/** Enter moves to the next line, so results can be typed straight down a form. */
+export function nextLine(event: KeyboardEvent<HTMLElement>) {
+  const at = event.target as HTMLElement
+  if (event.key !== 'Enter' || !['INPUT', 'SELECT'].includes(at.tagName)) return
+  event.preventDefault()
+  const inputs = [...event.currentTarget.querySelectorAll<HTMLElement>('input, select, textarea')]
+  inputs[inputs.indexOf(at) + 1]?.focus()
 }
 
 /** The result form for the exact tests on the request. One save records the sample, the result and, if qualified, the verification. */
 export function LabResultModal({ order: initial, onClose }: { order: ClinicalOrder; onClose: () => void }) {
-  const { state, currentRole, level, saveLabResult, notify } = useHospital()
+  const { state, currentRole, level, saveReport, notify } = useHospital()
   const order = state.orders.find((item) => item.id === initial.id) ?? initial
   const patient = state.patients.find((item) => item.id === order.patientId)
   const sections = useMemo(() => labFormFor(order, state.investigations), [order, state.investigations])
@@ -28,24 +37,16 @@ export function LabResultModal({ order: initial, onClose }: { order: ClinicalOrd
   if (!patient) return null
 
   const outside = order.externalProviderId ? sentOutLabel(order, state.providers, state.network) : ''
-  const mayVerify = canVerifyLab(currentRole, level)
+  const mayVerify = canVerifyReport('Laboratory', currentRole, level)
   const set = (id: string, value: string) => { setValues((all) => ({ ...all, [id]: value })); setError('') }
   const critical = labRows(sections, values, patient).filter((row) => row.flag.startsWith('critical'))
   const findings = sections.flatMap((section) => section.fields.filter((field) => QUICK_NORMAL.includes(section.id) && field.type === 'choice' && field.normal && !field.when).map((field) => ({ id: fieldId(section, field), normal: field.normal![0] })))
-
-  // Enter moves to the next line, so results can be typed straight down the form.
-  const next = (event: KeyboardEvent<HTMLElement>) => {
-    if (event.key !== 'Enter' || (event.target as HTMLElement).tagName === 'TEXTAREA') return
-    event.preventDefault()
-    const inputs = [...event.currentTarget.querySelectorAll<HTMLElement>('input, select, textarea')]
-    inputs[inputs.indexOf(event.target as HTMLElement) + 1]?.focus()
-  }
 
   const save = (verify: boolean) => {
     const wrong = sections.flatMap((section) => section.fields.filter((field) => field.type === 'number' && isShown(section, field, values) && values[fieldId(section, field)]?.trim() && !isNumber(values[fieldId(section, field)])))[0]
     if (wrong) { setError(`${wrong.label} must be a number, e.g. 4.2 or < 0.01. Put words in the comment.`); return }
     if (!labRows(sections, values, patient).length && comment.trim().length < 3) { setError('Enter at least one result, or write the result in the comment.'); return }
-    if (saveLabResult(order.id, { values, comment, calledTo: critical.length ? calledTo : '' }, verify)) onClose()
+    if (saveReport(order.id, { values, comment, calledTo: critical.length ? calledTo : '' }, verify)) onClose()
   }
   const printBlank = () => {
     const html = labReportHtml({ facility: state.settings, patient, order, catalogue: state.investigations, blank: true })
@@ -57,7 +58,7 @@ export function LabResultModal({ order: initial, onClose }: { order: ClinicalOrd
       <div className="context-banner"><FlaskConical size={21} /><div><b>{patient.name} · {patient.mrn}</b><span>{patient.age} years · {patient.sex} · {order.priority} · requested by {order.createdBy}{order.specimen ? ` · ${order.specimen.id}` : ''}</span></div></div>
       {outside && <div className="handoff-note"><Info size={17} /><span>Done outside: {outside}. Copy the result from the returned form. If its reference range differs, say so in the comment.</span></div>}
       {patient.age < ADULT_AGE && <div className="handoff-note"><Info size={17} /><span>The ranges shown are for adults, so values are not flagged for this patient. Interpret for age.</span></div>}
-      <div className="lab-form" onKeyDown={next}>
+      <div className="lab-form" onKeyDown={nextLine}>
         {sections.map((section) => (
           <fieldset key={section.id}>
             <legend>{section.title}</legend>

@@ -94,7 +94,7 @@ const base = (process.env.BASE_URL || 'http://localhost:3000');
   await p.locator('tr', { hasText: 'MRCP' }).getByRole('button', { name: /Mark received by partner/ }).click();
   await p.locator('tr', { hasText: 'MRCP' }).getByRole('button', { name: /Record returned result/ }).click();
   await p.getByRole('dialog').locator('textarea').fill('No duct dilatation. Report from outside centre.');
-  await p.getByRole('dialog').getByRole('button', { name: /Verify & release/ }).click();
+  await p.getByRole('dialog').getByRole('button', { name: 'Save result' }).click();
   await p.getByLabel('All statuses').selectOption('completed');
   assert(await p.locator('tr', { hasText: 'MRCP' }).getByRole('button', { name: 'Result' }).count() === 1, 'outside result recorded');
 
