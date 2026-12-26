@@ -20,6 +20,7 @@ const base = (process.env.BASE_URL || 'http://localhost:3000');
   await as('Maya Chen', 'Obstetrics & Gynaecology');
   await p.keyboard.press('y'); await p.waitForTimeout(500);
   assert(p.url().endsWith('/specialty'), 'Y opens the department dashboard');
+  await p.locator('tr', { hasText: 'Rhea Kapoor' }).waitFor({ timeout: 10000 }).catch(() => {});
   assert(await p.locator('tr', { hasText: 'Rhea Kapoor' }).getByText(/GA 32w/).count() === 1, 'gestational age calculated from LMP');
   assert(await p.locator('tr', { hasText: 'Rhea Kapoor' }).getByText(/EDD/).count() === 1, 'due date shown');
   await p.locator('tr', { hasText: 'Hannah Osei' }).click(); await p.waitForTimeout(500);
