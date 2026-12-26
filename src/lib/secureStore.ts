@@ -68,7 +68,10 @@ export async function initSecureStorage(keys: string[]) {
   for (const name of keys) {
     let raw: string | null = null
     try { raw = localStorage.getItem(name) } catch { raw = null }
-    cache[name] = raw === null ? null : await decrypt(raw)
+    const plain = raw === null ? null : await decrypt(raw)
+    cache[name] = plain
+    // Data saved before encryption was available is encrypted straight away.
+    if (key && plain !== null && raw === plain) writeSecure(name, plain)
   }
 }
 

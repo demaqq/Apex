@@ -433,6 +433,7 @@ export const ROLE_HOME: Record<RoleId, string> = {
 }
 
 export function HospitalProvider({ children }: { children: ReactNode }) {
+  const [startedFromSaved] = useState(() => readSecure(DATA_KEY) !== null)
   const [state, setState] = useState<HospitalState>(loadState)
   const [currentRole, setCurrentRole] = useState<RoleId | null>(loadSessionRole)
   const [currentDepartment, setCurrentDepartment] = useState<DepartmentId | null>(loadSessionDepartment)
@@ -471,13 +472,14 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
   }, [dismissToast])
 
   // Another tab on this device changed the record (e.g. a patient joined the video queue): take its copy.
-  const external = useRef<string | null>(null)
-  useEffect(() => onExternalChange(DATA_KEY, (value) => { external.current = value; setState(fromSaved(value)) }), [])
+  // No copy that came from storage is ever saved again. Copies can arrive in quick succession (a booking, then its SMS
+  // record), so all of them are remembered: saving the first one after the second would undo the other tab's work.
+  const stored = useRef(new WeakSet<HospitalState>(startedFromSaved ? [state] : []))
+  useEffect(() => onExternalChange(DATA_KEY, (value) => { const next = fromSaved(value); stored.current.add(next); setState(next) }), [])
 
   useEffect(() => {
+    if (stored.current.has(state)) return
     const json = JSON.stringify(state)
-    if (external.current !== null && json === external.current) { external.current = null; return }
-    external.current = null
     // Saved encrypted (AES-GCM, device key) where the browser supports it.
     writeSecure(DATA_KEY, json, () => {
       if (!storageWarned.current) {
