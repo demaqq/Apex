@@ -37,6 +37,9 @@ const saved = {
     await dlg.getByRole('button', { name: 'Cancel' }).click(); return text;
   };
   await p.goto(base + '/login', { waitUntil: 'networkidle' });
+  // Written from an empty page: with the app open in this tab, its own first save could land on top of this data.
+  await p.route('**/blank.html', (route) => route.fulfill({ contentType: 'text/html', body: '' }));
+  await p.goto(base + '/blank.html');
   await p.evaluate((data) => { localStorage.clear(); localStorage.setItem('northstar-careos-data-v5', JSON.stringify(data)) }, saved);
 
   // Refund in the currency the patient paid, and out of the takings once issued

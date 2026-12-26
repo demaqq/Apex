@@ -13,7 +13,9 @@ const base = (process.env.BASE_URL || 'http://localhost:3000');
     await p.getByRole('button', { name: /^Sign in as/ }).click(); await p.waitForTimeout(700);
   };
   // Old saved data with the sample partners and old catalogue ids
-  await p.goto(base + '/login');
+  // Written from an empty page: with the app open in this tab, its own first save could land on top of this data.
+  await p.route('**/blank.html', (route) => route.fulfill({ contentType: 'text/html', body: '' }));
+  await p.goto(base + '/blank.html');
   await p.evaluate(() => { localStorage.clear(); localStorage.setItem('northstar-careos-data-v5', JSON.stringify({ providers: [{ id: 'arsho', name: 'Arsho Advanced Medical Laboratories', services: ['Laboratory'], notes: '', phone: '', address: '', active: true }, { id: 'mine', name: 'Hayat Diagnostic', services: ['Imaging'], notes: '', phone: '', address: '', active: true }], investigations: [{ id: 'L01', name: 'Full blood count', kind: 'Laboratory', inHouse: true, price: 12, active: true }, { id: 'L-custom', name: 'Ferritin custom', kind: 'Laboratory', inHouse: true, price: 9, active: true }] })) });
 
   // Sign-in shows separate laboratory and imaging accounts
