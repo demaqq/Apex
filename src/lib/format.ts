@@ -67,8 +67,24 @@ export const setExportAudit = (listener: ((filename: string) => void) | null, na
 export const noteExport = (filename: string) => exportListener?.(filename)
 const watermark = () => `CONFIDENTIAL — patient information. Exported by ${exporter || 'unknown user'} on ${new Date().toLocaleString('en-GB')}. Do not share outside the care team.`
 
+type HostDownloads = { save: (file: { filename: string; data: string }) => Promise<unknown> } | null
+const host = (window as unknown as { claude?: { use?: (name: string) => Promise<unknown> } }).claude
+/** True inside the hosted demo, whose viewer blocks printing and ordinary downloads and offers its own way to save a file. */
+export const inHostedViewer = Boolean(host?.use)
+const hostDownloads = host?.use ? host.use('downloads').catch(() => null) as Promise<HostDownloads> : null
+
+/** Saves a file. In the hosted demo it goes through the viewer; if the person declines there, nothing else is tried. */
+export function saveFile(filename: string, content: string, type: string) {
+  if (!hostDownloads) { linkDownload(filename, content, type); return }
+  void hostDownloads.then((downloads) => downloads ? downloads.save({ filename, data: content }).catch(() => undefined) : linkDownload(filename, content, type))
+}
+
 function downloadFile(filename: string, content: string, type: string) {
   exportListener?.(filename)
+  saveFile(filename, content, type)
+}
+
+function linkDownload(filename: string, content: string, type: string) {
   const url = URL.createObjectURL(new Blob([content], { type }))
   const link = document.createElement('a')
   link.href = url

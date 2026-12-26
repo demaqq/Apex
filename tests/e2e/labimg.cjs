@@ -79,7 +79,6 @@ const base = (process.env.BASE_URL || 'http://localhost:3000');
   const row = p.locator('tbody tr', { hasText: 'PET-CT (FDG) whole body' });
   assert(await row.count() === 1, 'listed under Sent out');
   assert(await row.getByText(/Printed request/).count() === 1, 'marked as printed request');
-  await row.getByRole('button', { name: 'Mark done outside' }).click(); await p.waitForTimeout(300);
   await row.getByRole('button', { name: 'Enter outside result' }).click();
   await p.getByRole('dialog').locator('textarea').fill('FDG-avid left breast mass, no distant disease. Reported at outside centre.');
   await p.getByRole('dialog').getByRole('button', { name: /Verify & release/ }).click(); await p.waitForTimeout(300);

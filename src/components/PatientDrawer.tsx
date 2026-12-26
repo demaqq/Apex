@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'framer-motion'
-import { Hospital, Activity, AlertCircle, ArrowRight, BedDouble, Check, ClipboardList, Clock3, Download, FileText, FlaskConical, HeartPulse, MapPin, MessageSquareText, Network, Plus, Send, Stethoscope, UserRound, X } from 'lucide-react'
+import { Hospital, Activity, AlertCircle, ArrowRight, BedDouble, Check, ClipboardList, Clock3, Download, FileText, FlaskConical, HeartPulse, MapPin, MessageSquareText, Network, Plus, Printer, Send, Stethoscope, UserRound, X } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { CompleteReferralModal, OrderModal, ReferralModal, ResultModal, RetriageModal, TransferModal } from './ClinicalModals'
 import { Avatar, Button, DepartmentIcon, EsiBadge, Modal, NewsChip, OrderStepper, StatusBadge } from './ui'
@@ -8,6 +8,8 @@ import { ChartsPanel } from './ChartsPanel'
 import { CareTeam } from './CareTeam'
 import ClinicalChat from './ClinicalChat'
 import { AttachImagesButton, canAttachImages, ImageStrip } from './OrderImages'
+import { LabReportModal, LabReportTable } from './LabResult'
+import { canVerifyLab } from '../lib/labForms'
 import { SPECIALTY } from '../lib/specialty'
 import { stagesFor, canAdvanceOrder, needsResult, orderStage } from '../lib/clinical'
 import { useHospital } from '../store/HospitalStore'
@@ -20,7 +22,7 @@ import type { ClinicalOrder, Referral } from '../types'
 type Tab = 'conversation' | 'overview' | 'assessment' | 'charts' | 'orders' | 'referrals' | 'evaluation' | 'discharge' | 'timeline'
 
 export default function PatientDrawer() {
-  const { state, profile, currentRole, selectedPatientId, setSelectedPatientId, can, addNote, advanceOrder, updateReferral, dischargePatient, notify } = useHospital()
+  const { state, profile, currentRole, level, selectedPatientId, setSelectedPatientId, can, addNote, advanceOrder, updateReferral, dischargePatient, notify } = useHospital()
   const patient = state.patients.find((item) => item.id === selectedPatientId)
   const [referOutOpen, setReferOutOpen] = useState(false)
   const stepUp = useStepUp()
@@ -33,6 +35,7 @@ export default function PatientDrawer() {
   const [transferOpen, setTransferOpen] = useState(false)
   const [dischargeOpen, setDischargeOpen] = useState(false)
   const [resultOrder, setResultOrder] = useState<ClinicalOrder | null>(null)
+  const [reportOrder, setReportOrder] = useState<ClinicalOrder | null>(null)
   const [completeReferral, setCompleteReferral] = useState<Referral | null>(null)
 
   useEffect(() => {
@@ -41,10 +44,10 @@ export default function PatientDrawer() {
 
   useEffect(() => {
     if (!selectedPatientId) return
-    const handler = (event: KeyboardEvent) => { if (event.key === 'Escape' && !retriageOpen && !referralOpen && !orderOpen && !transferOpen && !resultOrder && !completeReferral) setSelectedPatientId(null) }
+    const handler = (event: KeyboardEvent) => { if (event.key === 'Escape' && !retriageOpen && !referralOpen && !orderOpen && !transferOpen && !resultOrder && !reportOrder && !completeReferral) setSelectedPatientId(null) }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [selectedPatientId, setSelectedPatientId, retriageOpen, referralOpen, orderOpen, transferOpen, resultOrder, completeReferral])
+  }, [selectedPatientId, setSelectedPatientId, retriageOpen, referralOpen, orderOpen, transferOpen, resultOrder, reportOrder, completeReferral])
 
   const department = patient ? state.departments.find((item) => item.id === patient.department) : null
   const patientOrders = useMemo(() => patient ? state.orders.filter((item) => item.patientId === patient.id) : [], [state.orders, patient])
@@ -129,7 +132,7 @@ export default function PatientDrawer() {
                 </>}
 
                 {tab === 'orders' && <section className="drawer-section"><div className="section-label"><ClipboardList size={15} />DIAGNOSTICS & CLINICAL ORDERS</div>
-                  {patientOrders.length === 0 ? <div className="drawer-empty"><ClipboardList size={25} /><p>No orders on this episode yet.</p>{ownsPatient && (profile?.id === 'physician' || profile?.id === 'administrator') && <Button size="sm" icon={Plus} onClick={() => setOrderOpen(true)}>Place first order</Button>}</div> : <div className="clinical-card-list">{patientOrders.map((order) => <article key={order.id} className="clinical-list-card"><div className="clinical-card-top"><span className="order-kind">{order.kind}</span><span className={`priority-label priority-${order.priority}`}>{order.priority}</span></div><h3>{order.title}</h3><p><span className="mono">{order.id}</span> · {order.createdBy} · {relativeTime(order.createdAt)}</p><OrderStepper order={order} />{order.specimen && <p className="record-hint">Specimen <span className="mono">{order.specimen.id}</span> · {order.specimen.type} · collected by {order.specimen.collectedBy}</p>}{order.result && <div className="result-box"><b>Result</b><p>{order.result}</p></div>}<ImageStrip order={order} />{canAttachImages(order, currentRole) && <div className="card-action-row"><AttachImagesButton order={order} /></div>}{currentRole && canAdvanceOrder(order, currentRole) && <div className="card-action-row">{needsResult(order) ? <Button size="sm" onClick={() => setResultOrder(order)}>Enter result<FileText size={14} /></Button> : <Button size="sm" variant="secondary" onClick={() => advanceOrder(order.id)}>Mark {stagesFor(order)[orderStage(order) + 1].toLowerCase()}<ArrowRight size={14} /></Button>}</div>}</article>)}</div>}
+                  {patientOrders.length === 0 ? <div className="drawer-empty"><ClipboardList size={25} /><p>No orders on this episode yet.</p>{ownsPatient && (profile?.id === 'physician' || profile?.id === 'administrator') && <Button size="sm" icon={Plus} onClick={() => setOrderOpen(true)}>Place first order</Button>}</div> : <div className="clinical-card-list">{patientOrders.map((order) => <article key={order.id} className="clinical-list-card"><div className="clinical-card-top"><span className="order-kind">{order.kind}</span><span className={`priority-label priority-${order.priority}`}>{order.priority}</span></div><h3>{order.title}</h3><p><span className="mono">{order.id}</span> · {order.createdBy} · {relativeTime(order.createdAt)}</p><OrderStepper order={order} />{order.specimen && <p className="record-hint">Specimen <span className="mono">{order.specimen.id}</span> · {order.specimen.type} · {order.specimen.received ? 'received' : 'taken'} by {order.specimen.collectedBy}</p>}{order.result && <div className="result-box"><b>Result</b>{order.kind === 'Laboratory' ? <LabReportTable order={order} /> : <p>{order.result}</p>}</div>}<ImageStrip order={order} />{canAttachImages(order, currentRole) && <div className="card-action-row"><AttachImagesButton order={order} /></div>}{order.kind === 'Laboratory' && order.result && <div className="card-action-row"><Button size="sm" variant="ghost" icon={Printer} onClick={() => setReportOrder(order)}>Report</Button></div>}{currentRole && canAdvanceOrder(order, currentRole) && (order.kind !== 'Laboratory' || order.externalProviderId || !order.result || canVerifyLab(currentRole, level)) && <div className="card-action-row">{needsResult(order, currentRole) ? <Button size="sm" onClick={() => setResultOrder(order)}>Enter result<FileText size={14} /></Button> : <Button size="sm" variant="secondary" onClick={() => advanceOrder(order.id)}>Mark {stagesFor(order)[orderStage(order) + 1].toLowerCase()}<ArrowRight size={14} /></Button>}</div>}</article>)}</div>}
                 </section>}
 
                 {tab === 'referrals' && <section className="drawer-section"><ExternalReferralList patient={patient} /><div className="section-label"><Network size={15} />INTERDEPARTMENTAL REFERRALS</div>
@@ -163,6 +166,7 @@ export default function PatientDrawer() {
       <TransferModal patient={patient} open={transferOpen} onClose={() => setTransferOpen(false)} />
       <Modal open={dischargeOpen} onClose={() => setDischargeOpen(false)} title="Complete this clinical episode?" subtitle={`${patient.name} · ${patient.mrn}`} size="sm"><div className="confirm-copy"><span><Check size={23} /></span><p>This records the patient as discharged, updates department capacity and retains the full episode in the record archive.</p></div><div className="modal-footer"><Button variant="ghost" onClick={() => setDischargeOpen(false)}>Keep episode open</Button><Button onClick={() => { dischargePatient(patient.id); setDischargeOpen(false) }}>Confirm discharge<Check size={16} /></Button></div></Modal>
     </>}
+    {reportOrder && <LabReportModal order={reportOrder} onClose={() => setReportOrder(null)} />}
     {resultOrder && <ResultModal order={resultOrder} open={!!resultOrder} onClose={() => setResultOrder(null)} />}
     {completeReferral && <CompleteReferralModal referral={completeReferral} open={!!completeReferral} onClose={() => setCompleteReferral(null)} />}
   </>

@@ -354,7 +354,7 @@ export interface ClinicalOrder {
   kind: OrderKind
   /** Index into ORDER_STAGES[kind]; status is derived from it. */
   stage?: number
-  specimen?: { id: string; type: string; collectedBy: string; collectedAt: string }
+  specimen?: { id: string; type: string; collectedBy: string; collectedAt: string; /** Logged when the laboratory entered the result, without a separate collection record. */ received?: boolean }
   /** Set when the test or study is performed by an outside provider. */
   externalProviderId?: string
   department: DepartmentId
@@ -363,10 +363,26 @@ export interface ClinicalOrder {
   createdAt: string
   createdBy: string
   result?: string
+  /** The laboratory result form. `result` keeps the same content as one line of text. */
+  report?: LabReport
   /** Outpatient orders must be paid at reception before the test is done. */
   billing?: BillingState
   /** Images attached by radiology (or outside films), newest last. Full-size copies live in IndexedDB. */
   images?: OrderImage[]
+}
+
+export interface LabReport {
+  /** What was typed, by form line. */
+  values: Record<string, string>
+  /** The lines as reported, with the range and flag that applied then. */
+  rows: Array<{ section: string; label: string; value: string; unit: string; range: string; flag: '' | 'low' | 'high' | 'critical low' | 'critical high' | 'abnormal' }>
+  comment: string
+  /** Who on the ward was told about a critical value. */
+  calledTo?: string
+  by: string
+  at: string
+  verifiedBy?: string
+  verifiedAt?: string
 }
 
 export interface OrderImage {

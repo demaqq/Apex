@@ -1,4 +1,4 @@
-import { noteExport } from './format'
+import { inHostedViewer, noteExport, saveFile } from './format'
 import type { ClinicalOrder, ExternalProvider, FacilitySettings, InvestigationItem, NetworkFacility, Patient } from '../types'
 
 /** Laboratory sections, in the order they appear on the worklist and catalogue. */
@@ -83,7 +83,22 @@ export function imagingChecks(patient: Patient | undefined, modality: Modality, 
   return out
 }
 
-const esc = (value: unknown) => String(value ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!))
+export const esc = (value: unknown) => String(value ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!))
+
+/** Shared look of the printed laboratory and imaging forms. */
+export const FORM_CSS = `
+  *{box-sizing:border-box}body{font:13px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;color:#111;margin:0;padding:28px;background:#fff}
+  header{display:flex;justify-content:space-between;gap:16px;border-bottom:2px solid #111;padding-bottom:10px}
+  h1{font-size:19px;margin:0}h2{font-size:15px;margin:18px 0 6px;text-transform:uppercase;letter-spacing:.04em}
+  .muted{color:#555}.mono{font-family:ui-monospace,monospace}
+  dl{display:grid;grid-template-columns:repeat(3,1fr);gap:6px 18px;margin:12px 0}dt{font-size:11px;color:#555;text-transform:uppercase}dd{margin:0;font-weight:600}
+  table{width:100%;border-collapse:collapse;margin-top:6px}th,td{border:1px solid #999;padding:7px 8px;text-align:left;vertical-align:top}th{background:#f1f1f1;font-size:11px;text-transform:uppercase}
+  td small{display:block;color:#555;font-weight:400;margin-top:2px}
+  .box{border:1px solid #999;min-height:70px;padding:8px;margin-top:6px}
+  .sign{display:grid;grid-template-columns:1fr 1fr;gap:28px;margin-top:26px}.sign div{border-top:1px solid #111;padding-top:4px;font-size:11px;color:#555}
+  footer{margin-top:22px;font-size:11px;color:#555;border-top:1px dashed #999;padding-top:8px}
+  @media print{body{padding:12mm}}
+`
 
 export interface RequestFormInput {
   facility: FacilitySettings
@@ -103,19 +118,7 @@ export function requestFormHtml({ facility, patient, orders, catalogue, clinical
   }).join('')
   const first = orders[0]
   const date = new Date(first?.createdAt ?? Date.now()).toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
-  return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(kind)} request · ${esc(patient.name)}</title><style>
-  *{box-sizing:border-box}body{font:13px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;color:#111;margin:0;padding:28px;background:#fff}
-  header{display:flex;justify-content:space-between;gap:16px;border-bottom:2px solid #111;padding-bottom:10px}
-  h1{font-size:19px;margin:0}h2{font-size:15px;margin:18px 0 6px;text-transform:uppercase;letter-spacing:.04em}
-  .muted{color:#555}.mono{font-family:ui-monospace,monospace}
-  dl{display:grid;grid-template-columns:repeat(3,1fr);gap:6px 18px;margin:12px 0}dt{font-size:11px;color:#555;text-transform:uppercase}dd{margin:0;font-weight:600}
-  table{width:100%;border-collapse:collapse;margin-top:6px}th,td{border:1px solid #999;padding:7px 8px;text-align:left;vertical-align:top}th{background:#f1f1f1;font-size:11px;text-transform:uppercase}
-  td small{display:block;color:#555;font-weight:400;margin-top:2px}
-  .box{border:1px solid #999;min-height:70px;padding:8px;margin-top:6px}
-  .sign{display:grid;grid-template-columns:1fr 1fr;gap:28px;margin-top:26px}.sign div{border-top:1px solid #111;padding-top:4px;font-size:11px;color:#555}
-  footer{margin-top:22px;font-size:11px;color:#555;border-top:1px dashed #999;padding-top:8px}
-  @media print{body{padding:12mm}}
-  </style></head><body>
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(kind)} request · ${esc(patient.name)}</title><style>${FORM_CSS}</style></head><body>
   <header><div><h1>${esc(facility.name)}</h1><div class="muted">${esc([facility.type, facility.city, facility.country].filter(Boolean).join(' · '))}${facility.phone ? ` · ${esc(facility.phone)}` : ''}</div></div>
   <div style="text-align:right"><b>${esc(kind.toUpperCase())} REQUEST</b><div class="muted">${esc(date)}</div></div></header>
   <dl><div><dt>Patient</dt><dd>${esc(patient.name)}</dd></div><div><dt>MRN</dt><dd class="mono">${esc(patient.mrn)}</dd></div><div><dt>Age / sex</dt><dd>${esc(patient.age)} · ${esc(patient.sex)}</dd></div>
@@ -130,7 +133,8 @@ export function requestFormHtml({ facility, patient, orders, catalogue, clinical
 
 /** Prints the form through a hidden frame; returns false if the browser blocked it. */
 export function printHtml(html: string) {
-  noteExport('printed request form')
+  if (inHostedViewer) return false
+  noteExport('printed form')
   try {
     const frame = document.createElement('iframe')
     frame.setAttribute('aria-hidden', 'true')
@@ -151,9 +155,5 @@ export function printHtml(html: string) {
 
 export function downloadHtml(filename: string, html: string) {
   noteExport(filename)
-  const url = URL.createObjectURL(new Blob([html], { type: 'text/html' }))
-  const link = document.createElement('a')
-  link.href = url; link.download = filename
-  document.body.appendChild(link); link.click(); link.remove()
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  saveFile(filename, html, 'text/html')
 }

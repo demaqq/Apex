@@ -27,6 +27,7 @@ const base = process.env.BASE_URL || 'http://localhost:3000';
   // Patient opens the join page in another tab
   const pat = await ctx.newPage(); pat.on('pageerror', e => errs.push('pat: ' + e.message)); pat.on('console', m => m.type() === 'error' && errs.push('pat: ' + m.text()));
   await pat.goto(`${base}/join/${code}`, { waitUntil: 'networkidle' });
+  await pat.getByText(/With Dr. Amir Rahman/).first().waitFor();
   assert(await pat.getByText(/With Dr. Amir Rahman/).count() === 1, 'join page shows the visit');
   await pat.getByLabel('Your name').fill('Evelyn Parker');
   await pat.getByRole('button', { name: 'Join the visit' }).click();

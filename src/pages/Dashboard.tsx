@@ -6,6 +6,7 @@ import { CompleteReferralModal, ResultModal, TriageModal } from '../components/C
 import { Avatar, Button, DepartmentIcon, EmptyState, EsiBadge, Metric, PageHeader, Panel, StatusBadge } from '../components/ui'
 import type { MetricProps } from '../components/ui/Panel'
 import { departmentById, esiLabels } from '../data'
+import { canAdvanceOrder } from '../lib/clinical'
 import { downloadCsv, formatWait, relativeTime, today } from '../lib/format'
 import { useNow, useRedact } from '../lib/hooks'
 import { ROLE_HOME, useHospital } from '../store/HospitalStore'
@@ -70,7 +71,7 @@ function ReferralInbox({ compact = false }: { compact?: boolean }) {
 }
 
 function DiagnosticWorklist({ limit }: { limit?: number }) {
-  const { state, profile, setSelectedPatientId, updateOrder } = useHospital()
+  const { state, profile, currentRole, setSelectedPatientId, updateOrder } = useHospital()
   const [reporting, setReporting] = useState<ClinicalOrder | null>(null)
   const orders = state.orders.filter((order) => order.department === profile?.department && order.status !== 'completed').sort((a, b) => (a.priority === 'emergent' ? -1 : 1) - (b.priority === 'emergent' ? -1 : 1))
   return <>
@@ -79,7 +80,7 @@ function DiagnosticWorklist({ limit }: { limit?: number }) {
       <div className="worklist-rows">{orders.slice(0, limit).map((order) => {
         const patient = state.patients.find((item) => item.id === order.patientId)
         if (!patient) return null
-        return <div key={order.id} className="worklist-row"><button className="worklist-patient" onClick={() => setSelectedPatientId(patient.id)}><Avatar name={patient.name} size="md" /><div><h3>{order.title}</h3><p>{patient.name} · {patient.mrn}</p><small>{order.id} · {patient.location}</small></div></button><div className="worklist-ordered"><span className={`priority-label priority-${order.priority}`}>{order.priority}</span><small>{relativeTime(order.createdAt)}</small></div><StatusBadge status={order.status} /><div>{order.status === 'ordered' ? <Button size="sm" variant="secondary" onClick={() => updateOrder(order.id, 'in-progress')}>Start<ArrowRight size={14} /></Button> : <Button size="sm" onClick={() => setReporting(order)}>Report<FileCheck2 size={14} /></Button>}</div></div>
+        return <div key={order.id} className="worklist-row"><button className="worklist-patient" onClick={() => setSelectedPatientId(patient.id)}><Avatar name={patient.name} size="md" /><div><h3>{order.title}</h3><p>{patient.name} · {patient.mrn}</p><small>{order.id} · {patient.location}</small></div></button><div className="worklist-ordered"><span className={`priority-label priority-${order.priority}`}>{order.priority}</span><small>{relativeTime(order.createdAt)}</small></div><StatusBadge status={order.status} /><div>{order.kind === 'Laboratory' ? currentRole && canAdvanceOrder(order, currentRole) ? <Button size="sm" onClick={() => setReporting(order)}>{order.result ? 'Check result' : 'Enter result'}<FileCheck2 size={14} /></Button> : <span className="muted-text">Awaiting payment</span> : order.status === 'ordered' ? <Button size="sm" variant="secondary" onClick={() => updateOrder(order.id, 'in-progress')}>Start<ArrowRight size={14} /></Button> : <Button size="sm" onClick={() => setReporting(order)}>Report<FileCheck2 size={14} /></Button>}</div></div>
       })}{orders.length === 0 && <EmptyState icon={FileCheck2} title="Worklist complete" text="All current studies have been reported and returned to the clinical record." />}</div>
     </Panel>
     {reporting && <ResultModal order={reporting} open={!!reporting} onClose={() => setReporting(null)} />}

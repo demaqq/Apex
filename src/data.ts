@@ -151,8 +151,8 @@ export const roleProfiles: Record<RoleId, RoleProfile> = {
     shift: '07:30 – 16:30',
     workspace: 'Laboratory worklist',
     headline: 'Return critical results, faster.',
-    description: 'Specimens by section, from collection to verified result, with the test catalogue the laboratory maintains.',
-    focus: ['Specimens to receive', 'In analysis', 'Results to verify'],
+    description: 'Specimens by section, from sample to verified result, with the test catalogue the laboratory maintains.',
+    focus: ['Requests waiting', 'Results to verify', 'Critical values'],
     accent: '#378777',
   },
   coordinator: {

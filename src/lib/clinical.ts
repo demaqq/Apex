@@ -63,7 +63,7 @@ export function observationFlags(v: Vitals, age: number) {
 /* ---------------- Order stages ---------------- */
 
 export const ORDER_STAGES: Record<OrderKind, string[]> = {
-  Laboratory: ['Requested', 'Collected', 'In analysis', 'Awaiting verification', 'Verified'],
+  Laboratory: ['Requested', 'Sample taken', 'Awaiting verification', 'Verified'],
   Imaging: ['Requested', 'Scheduled', 'Acquired', 'Reported'],
   Medication: ['Prescribed', 'Verified', 'Dispensed', 'Administered'],
   Procedure: ['Requested', 'Scheduled', 'Performed'],
@@ -81,6 +81,8 @@ export function stagesFor(order: Pick<ClinicalOrder, 'kind' | 'externalProviderI
 
 export function orderStage(order: ClinicalOrder) {
   const stages = stagesFor(order)
+  // Read from what has been recorded, so orders saved with the older, longer list of steps still show correctly.
+  if (order.kind === 'Laboratory' && !order.externalProviderId) return order.status === 'completed' ? 3 : order.result ? 2 : order.status === 'in-progress' ? 1 : 0
   if (order.stage !== undefined) return Math.min(order.stage, stages.length - 1)
   return order.status === 'completed' ? stages.length - 1 : order.status === 'in-progress' ? 1 : 0
 }
@@ -90,12 +92,13 @@ export function statusForStage(order: Pick<ClinicalOrder, 'kind' | 'externalProv
   return stage >= last ? 'completed' : stage === 0 ? 'ordered' : 'in-progress'
 }
 
-/** True when the next step needs a written result (the final reporting step). */
-export const needsResult = (order: ClinicalOrder) => {
+/** True when the next thing to do is write the result. The laboratory goes straight to it: entering a result also logs the sample. */
+export const needsResult = (order: ClinicalOrder, role?: string | null) => {
   const next = orderStage(order) + 1
-  if (order.externalProviderId) return next === EXTERNAL_STAGES.length - 1
-  const stages = ORDER_STAGES[order.kind]
-  return ['Laboratory', 'Imaging'].includes(order.kind) && next === stages.length - (order.kind === 'Laboratory' ? 2 : 1)
+  // A test done outside needs no step in between; one sent electronically waits for the partner to receive it.
+  if (order.externalProviderId) return order.externalProviderId.startsWith('net:') ? next === EXTERNAL_STAGES.length - 1 : next < EXTERNAL_STAGES.length
+  if (order.kind === 'Laboratory') return next <= 2 && role === 'laboratory'
+  return order.kind === 'Imaging' && next === ORDER_STAGES.Imaging.length - 1
 }
 
 export const SERVICE_KINDS: OrderKind[] = ['Physiotherapy', 'Nutrition', 'Blood bank']

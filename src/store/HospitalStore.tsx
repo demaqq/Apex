@@ -14,6 +14,7 @@ import { appLink, loadIntegrations, sendTemplateSms, type SmsTemplate } from '..
 import { cancellationOutcome, dueReminders, insurerPaid, IN_HOUSE, MESSAGE_SERVICE, paymentReference, pharmacyName, priceOf, reminderText, serviceFor, visitInvoice } from '../lib/telehealth'
 import { DEFAULT_PRICES, estimateBill, isOn, moduleForRole, MODULES } from '../lib/modules'
 import { setReceptionGate } from '../lib/clinical'
+import { canVerifyLab, labFormFor, labRows, labSummary, specimenOf } from '../lib/labForms'
 import { canAdvanceOrder, orderStage, patientNews2, stagesFor, statusForStage } from '../lib/clinical'
 import type {
   AppointmentStatus,
@@ -45,6 +46,7 @@ import type {
   DepartmentId,
   HospitalState,
   InvoiceStatus,
+  LabReport,
   OrderStatus,
   Patient,
   Permission,
@@ -210,6 +212,8 @@ interface HospitalContextValue {
   saveEvaluation: (patientId: string, evaluation: Omit<Evaluation, 'id' | 'at' | 'by'>) => void
   dischargeWithSummary: (patientId: string, summary: Omit<DischargeSummary, 'at' | 'by'>) => void
   rejectSpecimen: (orderId: string, reason: string) => void
+  /** Saves the laboratory result form, and verifies it in the same step when asked and allowed. */
+  saveLabResult: (orderId: string, input: { values: Record<string, string>; comment: string; calledTo?: string }, verify: boolean) => boolean
   saveAssessment: (patientId: string, values: Record<string, string>, summary: string) => void
   recordGrowth: (patientId: string, entry: { ageYears: number; weightKg: number; heightCm: number; muacCm?: number; headCm?: number }) => void
   recordPayment: (invoiceId: string, method: NonNullable<Invoice['payments']>[number]['method'], amount: number) => void
@@ -1283,6 +1287,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
   const advanceOrder = useCallback((orderId: string, result?: string, toStage?: number) => {
     const target = stateRef.current.orders.find((item) => item.id === orderId)
     if (target && currentRole && !canAdvanceOrder(target, currentRole)) { notify(target.kind === 'Imaging' && currentRole === 'radiographer' ? 'Only the radiologist reports imaging studies' : 'This step belongs to another role', 'warning'); return }
+    if (target?.kind === 'Laboratory' && !target.externalProviderId && (toStage ?? orderStage(target) + 1) >= stagesFor(target).length - 1 && !canVerifyLab(currentRole, myLevel)) { notify('Students and interns cannot verify results', 'warning'); return }
     const actor = actorName('Clinical team')
     commit((previous) => {
       const order = previous.orders.find((item) => item.id === orderId)
@@ -1291,18 +1296,56 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       const stages = stagesFor(order)
       const next = Math.min(toStage ?? orderStage(order) + 1, stages.length - 1)
       const status = statusForStage(order, next)
-      const specimen = order.kind === 'Laboratory' && !order.externalProviderId && next === 1 ? { id: `SP-${Math.floor(1000 + Math.random() * 9000)}`, type: /gas/i.test(order.title) ? 'Arterial blood' : /culture/i.test(order.title) ? 'Blood culture bottles' : 'Venous blood', collectedBy: actor, collectedAt: new Date().toISOString() } : order.specimen
+      const specimen = order.kind === 'Laboratory' && !order.externalProviderId && next === 1 ? { id: `SP-${Math.floor(1000 + Math.random() * 9000)}`, type: specimenOf(order, previous.investigations), collectedBy: actor, collectedAt: new Date().toISOString() } : order.specimen
       return {
         next: {
           ...previous,
-          orders: previous.orders.map((item) => item.id === orderId ? { ...item, stage: next, status, specimen, result: result ?? item.result } : item),
+          orders: previous.orders.map((item) => item.id === orderId ? { ...item, stage: next, status, specimen, result: result ?? item.result, ...(item.report && status === 'completed' && !item.report.verifiedBy ? { report: { ...item.report, verifiedBy: actor, verifiedAt: new Date().toISOString() } } : {}) } : item),
           patients: withTimeline(previous.patients, patient.id, { type: status === 'completed' || result ? 'result' : 'order', title: `${order.title}: ${stages[next].toLowerCase()}`, detail: result || `${order.kind} order moved to “${stages[next]}” by ${actor}.`, author: actor, department: order.department, orderId: order.id }),
         },
         actor, action: `marked ${order.title} ${stages[next].toLowerCase()} for ${patient.name}`, department: order.department, patientId: patient.id,
       }
     })
     notify('Order updated')
-  }, [actorName, commit, notify, currentRole])
+  }, [actorName, commit, notify, currentRole, myLevel])
+
+  const saveLabResult = useCallback((orderId: string, input: { values: Record<string, string>; comment: string; calledTo?: string }, verify: boolean) => {
+    const target = stateRef.current.orders.find((item) => item.id === orderId)
+    if (!target || target.kind !== 'Laboratory') return false
+    const outside = Boolean(target.externalProviderId)
+    if (currentRole && (!canAdvanceOrder(target, currentRole) || (!outside && currentRole !== 'laboratory'))) { notify('This step belongs to another role', 'warning'); return false }
+    if (!outside && denied(['results'], 'enter results')) return false
+    if (verify && !outside && !canVerifyLab(currentRole, myLevel)) { notify('Students and interns cannot verify results', 'warning'); return false }
+    const actor = actorName('Laboratory')
+    commit((previous) => {
+      const order = previous.orders.find((item) => item.id === orderId)
+      const patient = order && previous.patients.find((item) => item.id === order.patientId)
+      if (!order || !patient || order.status === 'completed') return null
+      const now = new Date().toISOString()
+      const comment = input.comment.trim()
+      const rows = labRows(labFormFor(order, previous.investigations), input.values, patient)
+      const changed = JSON.stringify(rows) !== JSON.stringify(order.report?.rows) || comment !== order.report?.comment
+      const report: LabReport = {
+        values: input.values, rows, comment, ...(input.calledTo?.trim() ? { calledTo: input.calledTo.trim() } : {}),
+        // Checking someone else's result without changing it keeps their name on it.
+        by: order.report && !changed ? order.report.by : actor, at: order.report && !changed ? order.report.at : now,
+        ...(verify && !outside ? { verifiedBy: actor, verifiedAt: now } : {}),
+      }
+      const summary = labSummary(rows, comment)
+      const specimen = order.specimen ?? (outside ? undefined : { id: `SP-${Math.floor(1000 + Math.random() * 9000)}`, type: specimenOf(order, previous.investigations), collectedBy: actor, collectedAt: now, received: true })
+      const step = outside ? 'result entered' : verify ? 'verified' : 'awaiting verification'
+      return {
+        next: {
+          ...previous,
+          orders: previous.orders.map((item) => item.id === orderId ? { ...item, stage: stagesFor(item).length - (verify ? 1 : 2), status: verify ? 'completed' as const : 'in-progress' as const, specimen, result: summary, report } : item),
+          patients: withTimeline(previous.patients, patient.id, { type: 'result', title: `${order.title}: ${step}`, detail: `${summary}${report.calledTo ? ` Critical result reported to ${report.calledTo}.` : ''}`, author: actor, department: order.department, orderId }),
+        },
+        actor, action: `${verify ? outside ? 'entered the outside result of' : 'reported and verified' : 'entered the result of'} ${order.title} for ${patient.name}`, department: order.department, patientId: patient.id,
+      }
+    })
+    notify(verify ? 'Result released to the record' : 'Saved. Waiting for verification')
+    return true
+  }, [actorName, commit, notify, denied, currentRole, myLevel])
 
   const setBedState = useCallback((bedId: string, bedState: BedState) => {
     const actor = actorName('Flow team')
@@ -1646,7 +1689,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       return {
         next: {
           ...previous,
-          orders: previous.orders.map((item) => item.id === orderId ? { ...item, stage: 0, status: 'ordered' as const, specimen: undefined } : item),
+          orders: previous.orders.map((item) => item.id === orderId ? { ...item, stage: 0, status: 'ordered' as const, specimen: undefined, result: undefined, report: undefined } : item),
           patients: withTimeline(previous.patients, patient.id, { type: 'order', title: `${order.title}: sample rejected`, detail: `${reason}. A new sample is needed.`, author: actor, department: order.department, orderId }),
         },
         actor, action: `rejected the sample for ${order.title} (${reason}) for ${patient.name}`, department: order.department, patientId: patient.id,
@@ -2394,11 +2437,11 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
     login, logout, can, setSelectedPatientId: currentRole === 'administrator' || currentRole === 'provider' ? noPatientAccess : guardedSelect,
     addTriage, retriage, addReferral, updateReferral, addOrder, updateOrder, transferPatient, addNote, dischargePatient,
     createPrescription, setPrescriptionStatus, collectPrescription, sendErx, setInvoiceStatus, scheduleAppointment, startTeleconsult, recordTeleConsent, finishTeleconsult, portalRegister, requestVideoVisit, cancelVideoVisit, markRefundIssued, recordReceiptSent, updateIntake, rateVisit, setVisitPharmacy, claimOnDemand, sendVisitReminder, openThread, sendTestSms, patientMessage, replyThread, setAppointmentStatus, setStaffDuty, activateCode, standDownCode,
-    recordObservations, saveRound, reviewRound, addChartEntry, attachImages, removeImage, saveAssessment, rejectSpecimen, escalatePatient, advanceOrder, setBedState, addHandover, acknowledgeHandover, registerPatient, receptionCheckIn, settleAtReception, opdCall, opdFinish, completeTriage, sendPage, acknowledgePage,
+    saveLabResult, recordObservations, saveRound, reviewRound, addChartEntry, attachImages, removeImage, saveAssessment, rejectSpecimen, escalatePatient, advanceOrder, setBedState, addHandover, acknowledgeHandover, registerPatient, receptionCheckIn, settleAtReception, opdCall, opdFinish, completeTriage, sendPage, acknowledgePage,
     advanceTheatreCase, toggleChecklist, saveAnaesthesia, logAnaesthesia, cosignNote, saveEvaluation, dischargeWithSummary, recordGrowth, recordPayment, generateInvoice, restock, createStaff, setStaffSuspended, setDepartmentServices, myStaffId,
     signInBlock, logSecurity, saveSecurity, setUnlock, updateSettings, setModules, savePricing, meAsStaff, addAssessment, acknowledgeAssessment, submitApplication, reviewApplication, payPlatformInvoice, confirmPlatformPayment, saveService, requestService, decideService, updateTenant, requestConnection, setConnectionStatus, saveNetworkFacility, referOut, updateExternalReferral, saveDepartment, removeDepartment, saveInvestigation, canEditCatalogue, removeInvestigation, saveProvider, removeProvider, requestAccess, approveStaff, assignPosition, removePosition, setStaffPermissions, saveFormularyItem, receiveStock, writeOffStock,
     resetDemo, notify, dismissToast,
-  }), [recordObservations, saveRound, reviewRound, addChartEntry, attachImages, removeImage, attachImages, removeImage, saveAssessment, rejectSpecimen, escalatePatient, advanceOrder, setBedState, addHandover, acknowledgeHandover, registerPatient, receptionCheckIn, settleAtReception, opdCall, opdFinish, completeTriage, sendPage, acknowledgePage, advanceTheatreCase, toggleChecklist, saveAnaesthesia, logAnaesthesia, cosignNote, saveEvaluation, dischargeWithSummary, recordGrowth, recordPayment, generateInvoice, restock, createStaff, setStaffSuspended, setDepartmentServices, myStaffId, signInBlock, logSecurity, saveSecurity, updateSettings, setModules, savePricing, meAsStaff, addAssessment, acknowledgeAssessment, submitApplication, reviewApplication, payPlatformInvoice, confirmPlatformPayment, saveService, requestService, decideService, updateTenant, requestConnection, setConnectionStatus, saveNetworkFacility, referOut, updateExternalReferral, saveDepartment, removeDepartment, saveInvestigation, canEditCatalogue, removeInvestigation, saveProvider, removeProvider, requestAccess, approveStaff, assignPosition, removePosition, setStaffPermissions, saveFormularyItem, receiveStock, writeOffStock, scopedState, scoped, outsidePatients, breakGlass, linkDepartment, unlinkDepartment, guardedSelect, currentRole, profile, myGrade, myLevel, myRank, selectedPatientId, toasts, login, logout, can, addTriage, retriage, addReferral, updateReferral, addOrder, updateOrder, transferPatient, addNote, dischargePatient, createPrescription, setPrescriptionStatus, collectPrescription, sendErx, collectPrescription, sendErx, setInvoiceStatus, scheduleAppointment, startTeleconsult, recordTeleConsent, finishTeleconsult, portalRegister, requestVideoVisit, cancelVideoVisit, markRefundIssued, recordReceiptSent, updateIntake, rateVisit, setVisitPharmacy, claimOnDemand, sendVisitReminder, openThread, sendTestSms, patientMessage, replyThread, setAppointmentStatus, setStaffDuty, activateCode, standDownCode, resetDemo, notify, dismissToast])
+  }), [saveLabResult, recordObservations, saveRound, reviewRound, addChartEntry, attachImages, removeImage, attachImages, removeImage, saveAssessment, rejectSpecimen, escalatePatient, advanceOrder, setBedState, addHandover, acknowledgeHandover, registerPatient, receptionCheckIn, settleAtReception, opdCall, opdFinish, completeTriage, sendPage, acknowledgePage, advanceTheatreCase, toggleChecklist, saveAnaesthesia, logAnaesthesia, cosignNote, saveEvaluation, dischargeWithSummary, recordGrowth, recordPayment, generateInvoice, restock, createStaff, setStaffSuspended, setDepartmentServices, myStaffId, signInBlock, logSecurity, saveSecurity, updateSettings, setModules, savePricing, meAsStaff, addAssessment, acknowledgeAssessment, submitApplication, reviewApplication, payPlatformInvoice, confirmPlatformPayment, saveService, requestService, decideService, updateTenant, requestConnection, setConnectionStatus, saveNetworkFacility, referOut, updateExternalReferral, saveDepartment, removeDepartment, saveInvestigation, canEditCatalogue, removeInvestigation, saveProvider, removeProvider, requestAccess, approveStaff, assignPosition, removePosition, setStaffPermissions, saveFormularyItem, receiveStock, writeOffStock, scopedState, scoped, outsidePatients, breakGlass, linkDepartment, unlinkDepartment, guardedSelect, currentRole, profile, myGrade, myLevel, myRank, selectedPatientId, toasts, login, logout, can, addTriage, retriage, addReferral, updateReferral, addOrder, updateOrder, transferPatient, addNote, dischargePatient, createPrescription, setPrescriptionStatus, collectPrescription, sendErx, collectPrescription, sendErx, setInvoiceStatus, scheduleAppointment, startTeleconsult, recordTeleConsent, finishTeleconsult, portalRegister, requestVideoVisit, cancelVideoVisit, markRefundIssued, recordReceiptSent, updateIntake, rateVisit, setVisitPharmacy, claimOnDemand, sendVisitReminder, openThread, sendTestSms, patientMessage, replyThread, setAppointmentStatus, setStaffDuty, activateCode, standDownCode, resetDemo, notify, dismissToast])
 
   return <HospitalContext.Provider value={value}>{children}</HospitalContext.Provider>
 }
