@@ -85,7 +85,7 @@ export function imagingChecks(patient: Patient | undefined, modality: Modality, 
   return out
 }
 
-export const esc = (value: unknown) => String(value ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!))
+export const esc = (value: unknown) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!))
 
 /** Shared look of the printed laboratory and imaging forms. */
 export const FORM_CSS = `

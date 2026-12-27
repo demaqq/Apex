@@ -36,22 +36,33 @@ export function normalisePhone(raw: string) {
 
 const mask = (phone: string) => `${phone.slice(0, 5)}•••${phone.slice(-3)}`
 
-export function render(cfg: ServerConfig, template: TemplateId, params: Record<string, unknown>) {
+/** True only for the template names above (not inherited names such as "toString"). */
+export const isTemplate = (value: unknown): value is TemplateId => typeof value === 'string' && Object.prototype.hasOwnProperty.call(TEMPLATES, value)
+
+/** A link may only point back into the app itself, so the endpoint cannot send the hospital's name with someone else's link. */
+export function safeLink(raw: string, origins: string[]) {
+  try {
+    const url = new URL(raw)
+    return (url.protocol === 'https:' || url.protocol === 'http:') && origins.includes(url.origin) ? url.toString() : ''
+  } catch { return '' }
+}
+
+export function render(cfg: ServerConfig, template: TemplateId, params: Record<string, unknown>, origins: string[] = []) {
   const values: Record<string, string> = { facility: cfg.facility }
-  for (const [key, value] of Object.entries(params ?? {})) values[key] = clean(value, key === 'link' ? 200 : 80)
-  if (values.link && !/^https?:\/\//.test(values.link)) values.link = ''
+  for (const [key, value] of Object.entries(params ?? {})) if (key !== 'facility') values[key] = clean(value, key === 'link' ? 200 : 80)
+  if (values.link) values.link = safeLink(values.link, origins)
   return TEMPLATES[template].replace(/\{(\w+)\}/g, (_, key: string) => values[key] ?? '').replace(/\s+/g, ' ').trim().slice(0, 459)
 }
 
 export interface SmsResult { ok: boolean; provider: string; id?: string; to: string; error?: string }
 
-export async function sendSms(cfg: ServerConfig, rawTo: string, template: TemplateId, params: Record<string, unknown>): Promise<SmsResult> {
+export async function sendSms(cfg: ServerConfig, rawTo: string, template: TemplateId, params: Record<string, unknown>, origins: string[] = []): Promise<SmsResult> {
   if (!cfg.sms) throw new HttpError(503, 'SMS is not set up', 'sms_off')
-  if (!(template in TEMPLATES)) throw new HttpError(400, 'Unknown message template', 'unknown_template')
+  if (!isTemplate(template)) throw new HttpError(400, 'Unknown message template', 'unknown_template')
   const to = normalisePhone(rawTo)
   if (!to) throw new HttpError(400, 'Invalid phone number', 'invalid_phone')
   if (!cfg.smsPrefixes.some((prefix) => to.startsWith(prefix))) throw new HttpError(400, 'Phone numbers in this country are not enabled', 'prefix_blocked')
-  const message = render(cfg, template, params)
+  const message = render(cfg, template, params, origins)
 
   if (cfg.sms === 'log') {
     console.info(`[sms:log] to ${mask(to)}: ${message}`)

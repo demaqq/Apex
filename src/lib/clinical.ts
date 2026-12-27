@@ -123,13 +123,25 @@ export function interactionBetween(a: string, b: string) {
   return INTERACTIONS.find(([x, y]) => (x === a && y === b) || (x === b && y === a)) ?? null
 }
 
+const PENICILLINS = ['amoxicillin', 'ampicillin', 'flucloxacillin', 'cloxacillin', 'dicloxacillin', 'piperacillin', 'penicillin', 'benzylpenicillin', 'phenoxymethylpenicillin', 'benzathine penicillin', 'procaine penicillin', 'co-amoxiclav', 'amoxicillin-clavulanate']
+const CEPHALOSPORINS = ['ceftriaxone', 'cefazolin', 'cefalexin', 'cephalexin', 'cefuroxime', 'cefixime', 'cefotaxime', 'ceftazidime', 'cefepime', 'cefadroxil']
+const NSAIDS = ['ibuprofen', 'aspirin', 'diclofenac', 'naproxen', 'indomethacin', 'ketorolac', 'piroxicam', 'meloxicam', 'mefenamic acid', 'celecoxib']
+const SULFONAMIDES = ['sulfamethoxazole', 'cotrimoxazole', 'co-trimoxazole', 'trimethoprim-sulfamethoxazole', 'sulfadiazine', 'sulfasalazine']
+
+/** Words a recorded allergy may use (matched anywhere in it) and the generics it covers. */
 const ALLERGY_CLASSES: Record<string, string[]> = {
-  penicillin: ['amoxicillin', 'flucloxacillin', 'penicillin'],
-  cephalosporin: ['ceftriaxone'],
+  penicillin: PENICILLINS,
+  amoxicillin: PENICILLINS,
+  ampicillin: PENICILLINS,
+  'beta-lactam': [...PENICILLINS, ...CEPHALOSPORINS],
+  cephalosporin: CEPHALOSPORINS,
   aspirin: ['aspirin'],
-  nsaid: ['ibuprofen', 'aspirin'],
+  nsaid: NSAIDS,
+  'anti-inflammator': NSAIDS,
   codeine: ['codeine', 'morphine'],
-  sulfonamide: ['sulfamethoxazole'],
+  sulfonamide: SULFONAMIDES,
+  sulfa: SULFONAMIDES,
+  sulpha: SULFONAMIDES,
 }
 
 export interface PrescribingWarning { level: 'High' | 'Moderate'; text: string }
@@ -140,8 +152,11 @@ export function prescribingWarnings(med: FormularyItem, patient: Patient, active
   for (const allergy of patient.allergies) {
     const key = allergy.toLowerCase()
     if (key.includes('no known')) continue
+    const generic = med.generic.toLowerCase()
     const hits = Object.entries(ALLERGY_CLASSES).filter(([cls]) => key.includes(cls)).flatMap(([, generics]) => generics)
-    if (key.includes(med.generic) || hits.includes(med.generic)) warnings.push({ level: 'High', text: `Recorded allergy: ${allergy}. ${med.name} may cross-react.` })
+    if (key.includes(generic) || hits.includes(generic)) warnings.push({ level: 'High', text: `Recorded allergy: ${allergy}. ${med.name} may cross-react.` })
+    // A small share of people allergic to penicillin also react to cephalosporins: a caution, not a bar.
+    else if (CEPHALOSPORINS.includes(generic) && (PENICILLINS.some((name) => key.includes(name)) || /penicillin/.test(key))) warnings.push({ level: 'Moderate', text: `Recorded allergy: ${allergy}. Cephalosporins such as ${med.name} rarely cross-react; check what the reaction was before giving it.` })
   }
   const otherGenerics = active
     .filter((rx) => rx.patientId === patient.id && ['Pending', 'Verified', 'Dispensed'].includes(rx.status))
