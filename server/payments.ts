@@ -81,6 +81,10 @@ export async function createCheckout(cfg: ServerConfig, input: CheckoutInput, ap
   const returnUrl = withParams(input.returnUrl, { paid: reference })
 
   if (cfg.payment === 'sandbox') {
+    if (sandbox.size >= 500) {
+      const oldest = sandbox.keys().next().value
+      if (oldest) sandbox.delete(oldest)
+    }
     sandbox.set(reference, { amount: item.price, currency: cfg.currency, serviceId: input.serviceId, status: 'pending', returnUrl: input.returnUrl })
     return { checkoutUrl: `${apiOrigin}/api/payments/sandbox?ref=${reference}`, reference, amount: item.price, currency: cfg.currency, provider: 'sandbox' }
   }
@@ -140,7 +144,9 @@ export async function verifyPayment(cfg: ServerConfig, reference: string, sessio
   if (cfg.payment === 'chapa') {
     const response = await fetch(`${CHAPA}/transaction/verify/${encodeURIComponent(reference)}`, { signal: AbortSignal.timeout(15_000), headers: { authorization: `Bearer ${cfg.chapaKey}` } })
     const data = await response.json().catch(() => ({})) as { status?: string; data?: { status?: string; amount?: number | string; currency?: string; tx_ref?: string; method?: string; payment_method?: string; meta?: { service?: string } } | null }
-    if (response.status === 404 || !data.data) return { status: 'pending', reference, amount: 0, currency: cfg.currency, provider: 'chapa' }
+    if (response.status === 404) return { status: 'pending', reference, amount: 0, currency: cfg.currency, provider: 'chapa' }
+    if (!response.ok) throw new HttpError(502, 'Could not verify payment with Chapa', 'provider_error')
+    if (!data.data) return { status: 'pending', reference, amount: 0, currency: cfg.currency, provider: 'chapa' }
     const state = String(data.data.status ?? '').toLowerCase()
     if (data.data.tx_ref && data.data.tx_ref !== reference) throw new HttpError(502, 'Reference mismatch', 'provider_error')
     return { status: state === 'success' ? 'paid' : state === 'failed' ? 'failed' : 'pending', reference, amount: Number(data.data.amount ?? 0), currency: String(data.data.currency ?? cfg.currency), provider: 'chapa', method: data.data.payment_method ?? data.data.method, serviceId: data.data.meta?.service }

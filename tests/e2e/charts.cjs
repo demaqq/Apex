@@ -10,8 +10,8 @@ const assert = (c, m) => { if (!c) throw new Error('FAIL: ' + m); console.log('o
     const errs = []; p.on('pageerror', e => errs.push(e.message)); p.on('console', m => m.type() === 'error' && errs.push(m.text()));
     await p.goto(base + '/patients', { waitUntil: 'networkidle' });
     await p.locator('select:has(option:text-is("General ward"))').first().selectOption({ index: 0 });
-    await p.getByText('Ethan Brooks').first().click(); await p.waitForTimeout(500);
-    await p.getByRole('tab', { name: 'Charts' }).click(); await p.waitForTimeout(300);
+    await p.getByText('Ethan Brooks').first().click(); await p.getByRole('tab', { name: 'Charts' }).waitFor({ timeout: 10000 });
+    await p.getByRole('tab', { name: 'Charts' }).click(); await p.locator('.trend-card').first().waitFor({ timeout: 10000 });
     assert(await p.locator('.trend-card').count() === 6, 'six vital-sign trend charts');
     assert(await p.locator('.trend-toolbar').getByRole('button', { name: /Ward round/ }).count() === 1, 'context filter offers Ward round');
     await p.locator('.trend-card').first().screenshot({ path: `trend-${theme}.png` });

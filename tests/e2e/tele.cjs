@@ -9,8 +9,9 @@ const base = process.env.BASE_URL || 'http://localhost:3000';
   await doc.goto(base + '/login'); await doc.evaluate(() => { localStorage.clear(); sessionStorage.clear() });
   await doc.goto(base + '/login', { waitUntil: 'networkidle' });
   await doc.getByRole('radio', { name: /Amir Rahman/ }).click();
-  await doc.getByRole('button', { name: /^Sign in as/ }).click(); await doc.waitForTimeout(700);
+  await doc.getByRole('button', { name: /^Sign in as/ }).click(); await doc.waitForURL((url) => !url.pathname.includes('/login'), { timeout: 10000 });
   await doc.goto(base + '/telemedicine', { waitUntil: 'networkidle' });
+  await doc.getByRole('heading', { name: 'Video consultations' }).waitFor({ timeout: 10000 });
   assert(await doc.getByRole('heading', { name: 'Video consultations' }).count() === 1, 'telemedicine page opens');
 
   // Schedule a video visit
@@ -34,7 +35,8 @@ const base = process.env.BASE_URL || 'http://localhost:3000';
   assert(/agree to the video consultation/.test(await pat.getByRole('alert').innerText()), 'consent required');
   await pat.locator('.consent-row input').check();
   if (shots) await pat.screenshot({ path: 'tele-join.png' });
-  await pat.getByRole('button', { name: 'Join the visit' }).click(); await pat.waitForTimeout(800);
+  await pat.getByRole('button', { name: 'Join the visit' }).click();
+  await pat.getByText('You are in the waiting room').waitFor({ timeout: 10000 });
   assert(await pat.getByText('You are in the waiting room').count() === 1, 'patient waits in the waiting room');
   await doc.waitForTimeout(2500);
   assert(await card.getByText('Patient waiting').count() === 1, 'doctor sees the patient waiting');

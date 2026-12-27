@@ -4,6 +4,7 @@ import { BrowserRouter, HashRouter, Navigate, Route, Routes } from 'react-router
 // Static hosts without server-side routing (e.g. a shared preview) build with VITE_HASH_ROUTER=1.
 const Router = import.meta.env.VITE_HASH_ROUTER ? HashRouter : BrowserRouter
 import { HospitalProvider } from './store/HospitalStore'
+import { ErrorBoundary } from './components/ErrorBoundary'
 import { SecurityGuard } from './components/SecurityGuard'
 import AppShell from './components/AppShell'
 import Dashboard from './pages/Dashboard'
@@ -53,9 +54,11 @@ const SpecialtyDashboard = lazy(() => import('./pages/SpecialtyDashboard'))
 
 export default function App() {
   return (
-    <HospitalProvider>
-      <Router>
-        <Routes>
+    <ErrorBoundary>
+      <HospitalProvider>
+        <Router>
+          <Suspense fallback={null}>
+            <Routes>
           <Route path="/login" element={<Login />} />
           {/* Patients join video visits without an account. */}
           <Route path="/join" element={<Suspense fallback={null}><JoinVisit /></Suspense>} />
@@ -93,9 +96,11 @@ export default function App() {
             <Route path="/telemedicine" element={<Telemedicine />} />
             <Route path="/specialty" element={<SpecialtyDashboard />} />
             <Route path="*" element={<NotFound />} />
-          </Route>
-        </Routes>
-      </Router>
-    </HospitalProvider>
+            </Route>
+            </Routes>
+          </Suspense>
+        </Router>
+      </HospitalProvider>
+    </ErrorBoundary>
   )
 }
