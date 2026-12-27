@@ -38,7 +38,8 @@ export async function handle(request: Request): Promise<Response> {
       rateLimit(`checkout:${ip}`, 12, 10 * MINUTE)
       const body = await readJson<CheckoutInput>(request)
       if (!body?.serviceId || !body.customer?.name || !body.returnUrl) throw new HttpError(400, 'serviceId, customer.name and returnUrl are required')
-      const target = new URL(body.returnUrl)
+      let target: URL
+      try { target = new URL(String(body.returnUrl)) } catch { throw new HttpError(400, 'Return address not valid', 'bad_return_url') }
       const allowedReturn = [url.origin, ...cfg.allowedOrigins, request.headers.get('origin') ?? ''].filter(Boolean)
       if (!allowedReturn.includes(target.origin)) throw new HttpError(400, 'Return address not allowed', 'bad_return_url')
       return json(await createCheckout(cfg, body, url.origin), 200, cors)
@@ -57,7 +58,9 @@ export async function handle(request: Request): Promise<Response> {
       const body = await readJson<{ to: string; template: TemplateId; params?: Record<string, unknown> }>(request)
       rateLimit(`sms-ip:${ip}`, cfg.smsPerIp, 60 * MINUTE)
       rateLimit(`sms-to:${String(body?.to ?? '').replace(/\D/g, '')}`, cfg.smsPerNumber, 60 * MINUTE)
-      return json(await sendSms(cfg, String(body?.to ?? ''), body?.template, body?.params ?? {}), 200, cors)
+      const appOrigins = [url.origin, ...cfg.allowedOrigins, request.headers.get('origin') ?? ''].filter(Boolean)
+      const params = body?.params && typeof body.params === 'object' && !Array.isArray(body.params) ? body.params : {}
+      return json(await sendSms(cfg, String(body?.to ?? ''), body?.template, params, appOrigins), 200, cors)
     }
 
     throw new HttpError(404, 'Not found', 'not_found')
