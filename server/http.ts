@@ -59,7 +59,7 @@ export async function readJson<T>(request: Request, maxBytes = 8_192): Promise<T
 }
 
 export function clientIp(request: Request) {
-  return request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || request.headers.get('x-real-ip') || 'local'
+  return request.headers.get('x-vercel-forwarded-for')?.split(',')[0]?.trim() || request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || request.headers.get('x-real-ip') || 'local'
 }
 
 /** In-memory sliding-window limiter (per server instance). Put a shared store in front for multi-instance deployments. */

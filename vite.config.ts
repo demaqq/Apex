@@ -47,7 +47,7 @@ const apiDev = (): Plugin => ({
         if (req.method !== 'GET' && req.method !== 'HEAD') for await (const chunk of req) chunks.push(chunk as Buffer)
         const headers = new Headers()
         Object.entries(req.headers).forEach(([key, value]) => { if (value !== undefined) headers.set(key, Array.isArray(value) ? value.join(', ') : value) })
-        const response = await handle(new Request(`http://${req.headers.host}${req.url}`, { method: req.method, headers, body: chunks.length ? Buffer.concat(chunks) : undefined }))
+        const response = await handle(new Request(`http://${req.headers.host || 'localhost:3000'}${req.url}`, { method: req.method, headers, body: chunks.length ? Buffer.concat(chunks) : undefined }))
         res.statusCode = response.status
         response.headers.forEach((value, key) => res.setHeader(key, value))
         res.end(Buffer.from(await response.arrayBuffer()))
