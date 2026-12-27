@@ -1461,7 +1461,7 @@
 }
 
 .priority-emergent {
-  color: var(--danger);
+  color: var(--danger-text, var(--danger));
   background: rgba(239, 68, 68, 0.13);
 }
 

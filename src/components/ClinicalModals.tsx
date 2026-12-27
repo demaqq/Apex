@@ -5,10 +5,11 @@ import { stagesFor } from '../lib/clinical'
 import { useHospital } from '../store/HospitalStore'
 import type { ClinicalOrder, DepartmentId, Patient, Priority, Referral, Vitals } from '../types'
 import { Button, EsiBadge, Modal } from './ui'
-import { catalogueItem, doneHere, PRINTOUT, sentOutLabel } from '../lib/diagnostics'
+import { doneHere, PRINTOUT } from '../lib/diagnostics'
+import { ImagingReportForm } from './ImagingReport'
+import { LabResultModal } from './LabResult'
 import { RequestFormModal } from './RequestForm'
 import { connectedFor, isElectronic, NET } from '../lib/network'
-import { AttachImagesButton, canAttachImages, ImageStrip } from './OrderImages'
 
 const defaultVitals: Vitals = { hr: 80, rr: 16, spo2: 98, bpSys: 120, bpDia: 75, temp: 36.8, gcs: 15, pain: 2 }
 
@@ -251,8 +252,15 @@ export function TransferModal({ patient, open, onClose }: { patient: Patient; op
   </Modal>
 }
 
-export function ResultModal({ order: initial, open, onClose }: { order: ClinicalOrder; open: boolean; onClose: () => void }) {
-  const { state, advanceOrder, currentRole } = useHospital()
+/** Laboratory and imaging requests open the form for their exact test or study; other services write a short result. */
+export function ResultModal(props: { order: ClinicalOrder; open: boolean; onClose: () => void }) {
+  if (props.order.kind === 'Laboratory') return props.open ? <LabResultModal order={props.order} onClose={props.onClose} /> : null
+  if (props.order.kind === 'Imaging') return props.open ? <ImagingReportForm order={props.order} onClose={props.onClose} /> : null
+  return <PlainResultModal {...props} />
+}
+
+function PlainResultModal({ order: initial, open, onClose }: { order: ClinicalOrder; open: boolean; onClose: () => void }) {
+  const { state, advanceOrder } = useHospital()
   const order = state.orders.find((item) => item.id === initial.id) ?? initial
   const patient = state.patients.find((item) => item.id === order.patientId)
   const [result, setResult] = useState(order.result ?? '')
@@ -260,14 +268,10 @@ export function ResultModal({ order: initial, open, onClose }: { order: Clinical
   useEffect(() => { if (open) { setResult(order.result ?? ''); setError('') } }, [open, order])
   return <Modal open={open} onClose={onClose} title="Release diagnostic result" subtitle={`${order.id} · ${order.title}`} size="md">
     <div className="context-banner"><FileCheck2 size={21} /><div><b>{patient?.name} · {patient?.mrn}</b><span>{order.priority} priority · Ordered by {order.createdBy}</span></div></div>
-    {order.externalProviderId && <div className="handoff-note"><Info size={17} /><span>Done outside: {sentOutLabel(order, state.providers, state.network)}. Copy the result from the returned form.</span></div>}
-    {order.kind === 'Laboratory' && catalogueItem(order, state.investigations)?.refRange && <p className="record-hint">Reference range: {catalogueItem(order, state.investigations)?.refRange}</p>}
-    <label className="form-field"><span>{order.externalProviderId ? 'Outside result' : 'Verified findings / report'} <b>*</b></span><textarea autoFocus rows={7} value={result} onChange={(event) => { setResult(event.target.value); setError('') }} placeholder="Enter the verified result, key values and any comparison or clinical caveat…" /></label>
-    {order.kind === 'Imaging' && <div className="report-images"><div><b>Images</b><span>{order.images?.length ? `${order.images.length} attached — clinicians see them with the report` : 'Attach key images so the requesting team can see them with the report.'}</span></div>{canAttachImages(order, currentRole) && <AttachImagesButton order={order} />}</div>}
-    {order.kind === 'Imaging' && <ImageStrip order={order} />}
-    <div className="handoff-note"><Info size={17} /><span>{order.kind === 'Laboratory' ? 'The result goes to “Awaiting verification” until a senior scientist or pathologist verifies it.' : 'Releasing this report makes it visible in the patient chart and the ordering clinician’s dashboard.'}</span></div>
+    <label className="form-field"><span>Verified result <b>*</b></span><textarea autoFocus rows={7} value={result} onChange={(event) => { setResult(event.target.value); setError('') }} placeholder="Enter the verified result, key values and any comparison or clinical caveat…" /></label>
+    <div className="handoff-note"><Info size={17} /><span>Releasing this report makes it visible in the patient chart and the ordering clinician’s dashboard.</span></div>
     {error && <div className="inline-error"><AlertTriangle size={16} />{error}</div>}
-    <div className="modal-footer"><Button variant="ghost" onClick={onClose}>Cancel</Button><Button onClick={() => { if (result.trim().length < 8) { setError('Enter a verified result before releasing.'); return } advanceOrder(order.id, result, order.kind === 'Laboratory' && !order.externalProviderId ? 3 : stagesFor(order).length - 1); onClose() }}>Verify & release<FileCheck2 size={17} /></Button></div>
+    <div className="modal-footer"><Button variant="ghost" onClick={onClose}>Cancel</Button><Button onClick={() => { if (result.trim().length < 8) { setError('Enter a verified result before releasing.'); return } advanceOrder(order.id, result, stagesFor(order).length - 1); onClose() }}>Verify & release<FileCheck2 size={17} /></Button></div>
   </Modal>
 }
 

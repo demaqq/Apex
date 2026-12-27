@@ -1,0 +1,116 @@
+const { launch } = require('./launch.cjs');
+const assert = (c, m) => { if (!c) throw new Error('FAIL: ' + m); console.log('ok -', m) };
+const base = process.env.BASE_URL || 'http://localhost:3000';
+(async () => {
+  const b = await launch();
+  const ctx = await b.newContext({ viewport: { width: 1280, height: 900 } });
+  const errs = [];
+  const watch = (page, tag) => { page.on('pageerror', e => errs.push(`${tag}: ${e.message}`)); page.on('console', m => m.type() === 'error' && !/Failed to load resource/.test(m.text()) && errs.push(`${tag}: ${m.text()}`)); };
+  const shots = process.argv[2];
+  const pat = await ctx.newPage(); watch(pat, 'pat');
+  await pat.goto(base + '/login'); await pat.evaluate(() => { localStorage.clear(); sessionStorage.clear() });
+  await pat.goto(base + '/care', { waitUntil: 'networkidle' });
+  await pat.getByLabel('Hospital number').fill('NS-008431');
+  await pat.getByLabel('Last 4 digits of your phone').fill('8431');
+  await pat.getByRole('button', { name: 'Sign in' }).click();
+
+  // See a doctor now, paid through the gateway (sandbox)
+  await pat.getByRole('tab', { name: 'See a doctor now' }).click();
+  await pat.getByLabel('Reason for the visit').fill('Sore throat and fever');
+  await pat.getByRole('button', { name: 'Continue' }).click();
+  await pat.getByLabel('Symptoms').fill('Sore throat for 2 days, fever 38.2.');
+  await pat.getByRole('button', { name: 'Continue' }).click();
+  await pat.getByRole('button', { name: 'Continue' }).click();
+  await pat.getByRole('radio', { name: 'Mobile money' }).click();
+  assert(await pat.getByText(/Pay on Sandbox checkout’s secure page/).count() === 1, 'gateway checkout offered instead of card fields');
+  assert(await pat.getByLabel('Card number').count() === 0, 'no card fields on our page');
+  assert(await pat.getByText('Test mode').count() === 1, 'test mode badge');
+  assert(await pat.getByText('30.00 ETB').count() >= 1, 'server price and currency shown');
+  await pat.locator('.consent-row input').check();
+  if (shots) await pat.screenshot({ path: 'live-pay.png' });
+  await pat.getByRole('button', { name: /^Pay/ }).click();
+  await pat.waitForURL(/api\/payments\/sandbox/);
+  assert(await pat.getByText('Sandbox checkout').count() >= 1, 'redirected to the hosted checkout');
+  await pat.getByRole('button', { name: /Pay \(simulated/ }).click();
+  await pat.waitForURL(/\/care/); await pat.waitForTimeout(1200);
+  assert(await pat.getByText('Paid — you are booked').count() === 1, 'booked after the server verified the payment');
+  assert(await pat.getByText(/Sandbox checkout · telebirr/).count() === 1, 'receipt shows the gateway and method');
+  assert(!/paid=/.test(pat.url()), 'payment reference removed from the address bar');
+  const ref = (await pat.locator('.portal-receipt dd.mono').first().innerText()).trim();
+  assert(/^NS-/.test(ref), `gateway reference on the receipt (${ref})`);
+  await pat.reload({ waitUntil: 'networkidle' }); await pat.waitForTimeout(600);
+  await pat.goto(`${base}/care?paid=${ref}`, { waitUntil: 'networkidle' }); await pat.waitForTimeout(800);
+  await pat.getByRole('tab', { name: 'My visits' }).click();
+  assert(await pat.locator('.portal-visit', { hasText: 'Sore throat and fever' }).count() === 1, 'returning with the same reference does not book twice');
+
+  // Cancelled at the gateway: nothing booked
+  await pat.getByRole('tab', { name: 'Messages' }).click();
+  await pat.getByRole('button', { name: 'New message' }).click();
+  await pat.getByLabel('Subject').fill('Throat spray');
+  await pat.getByLabel('Your question').fill('Can I use a throat spray with the tablets?');
+  await pat.getByRole('button', { name: /Pay .* and send/ }).click();
+  await pat.waitForURL(/api\/payments\/sandbox/);
+  await pat.getByRole('button', { name: 'Cancel' }).click();
+  await pat.waitForURL(/\/care/); await pat.waitForTimeout(800);
+  assert(await pat.getByText(/Payment cancelled — nothing was charged/).count() === 1, 'cancelled payment books nothing');
+  // Paid message
+  await pat.getByRole('tab', { name: 'Messages' }).click();
+  await pat.getByRole('button', { name: 'New message' }).click();
+  await pat.getByLabel('Subject').fill('Throat spray');
+  await pat.getByLabel('Your question').fill('Can I use a throat spray with the tablets?');
+  await pat.getByRole('button', { name: /Pay .* and send/ }).click();
+  await pat.waitForURL(/api\/payments\/sandbox/);
+  await pat.getByRole('button', { name: /Pay \(simulated/ }).click();
+  await pat.waitForURL(/\/care/); await pat.waitForTimeout(1000);
+  assert(await pat.getByText(/your message has been sent/).count() === 1, 'message sent after verified payment');
+  assert(await pat.locator('.portal-thread', { hasText: 'Throat spray' }).count() === 1, 'one message thread created');
+
+  // Insurance still books directly as a claim
+  await pat.getByRole('tab', { name: 'Book a visit' }).click();
+  await pat.locator('.portal-specialties button', { hasText: 'Dermatology' }).click();
+  await pat.locator('.portal-doctors button').first().click();
+  await pat.locator('.portal-slots button').first().click();
+  await pat.getByLabel('Reason for the visit').fill('Itchy rash');
+  await pat.getByRole('button', { name: 'Continue' }).click();
+  await pat.getByLabel('Symptoms').fill('Itchy rash on both arms for a week.');
+  await pat.getByRole('button', { name: 'Continue' }).click();
+  await pat.getByRole('button', { name: 'Continue' }).click();
+  await pat.getByRole('radio', { name: 'Insurance' }).click();
+  await pat.getByLabel('Insurer').fill('Nyala Insurance'); await pat.getByLabel('Member number').fill('NY-1');
+  await pat.locator('.consent-row input').check();
+  await pat.getByRole('button', { name: /^Pay/ }).click(); await pat.waitForTimeout(800);
+  assert(await pat.getByText('Claim sent — you are booked').count() === 1, 'insurance claim books without the gateway');
+
+  // Clinician picks up; admin sees the SMS log
+  const doc = await ctx.newPage(); watch(doc, 'doc');
+  await doc.goto(base + '/login', { waitUntil: 'networkidle' });
+  await doc.getByRole('radio', { name: /Maya Chen/ }).click();
+  await doc.getByRole('button', { name: /^Sign in as/ }).click(); await doc.waitForTimeout(700);
+  await doc.goto(base + '/telemedicine', { waitUntil: 'networkidle' });
+  await doc.locator('.tele-card', { hasText: 'Sore throat and fever' }).getByRole('button', { name: 'Pick up and start' }).click(); await doc.waitForTimeout(1500);
+  await doc.getByRole('button', { name: 'End consultation' }).click();
+  await doc.getByRole('button', { name: 'End without a summary' }).click(); await doc.waitForTimeout(600);
+  await doc.goto(base + '/login'); await doc.evaluate(() => { localStorage.removeItem('northstar-careos-session'); sessionStorage.clear() });
+  await doc.goto(base + '/login', { waitUntil: 'networkidle' });
+  await doc.getByRole('radio', { name: /Elena Rossi/ }).click();
+  await doc.getByRole('button', { name: /^Sign in as/ }).click(); await doc.waitForTimeout(700);
+  await doc.goto(base + '/admin', { waitUntil: 'networkidle' });
+  await doc.getByRole('tab', { name: /Payments & SMS/ }).click(); await doc.waitForTimeout(800);
+  assert(await doc.getByText('Sandbox checkout · Test mode').count() === 1, 'admin sees the gateway in test mode');
+  assert(await doc.getByText('Server log (development)').count() >= 1, 'admin sees the SMS gateway');
+  const logText = await doc.locator('.data-table').innerText();
+  for (const t of ['queued', 'booked', 'ready', 'reply'.slice(0, 0) || 'queued']) assert(logText.includes(t), `SMS log has "${t}"`);
+  assert((await doc.locator('.data-table tbody tr', { hasText: 'Sent' }).count()) >= 3, 'SMS sent through the gateway');
+  await doc.getByLabel('Test phone number').fill('0911234567');
+  await doc.getByRole('button', { name: 'Send test SMS' }).click(); await doc.waitForTimeout(800);
+  assert((await doc.locator('.data-table tbody tr').first().innerText()).includes('test'), 'test SMS logged');
+  if (shots) await doc.screenshot({ path: 'admin-integrations.png', fullPage: true });
+  await doc.getByRole('tab', { name: 'Departments' }).click();
+  await doc.locator('tr', { hasText: 'Dermatology' }).getByRole('button', { name: 'Edit' }).click();
+  await doc.getByLabel(/Offer video visits/).uncheck();
+  await doc.getByRole('button', { name: 'Save' }).click(); await doc.waitForTimeout(800);
+  await pat.getByRole('tab', { name: 'Book a visit' }).click(); await pat.waitForTimeout(300);
+  assert(await pat.locator('.portal-specialties button', { hasText: 'Dermatology' }).count() === 0, 'admin can take a specialty off video');
+  await b.close();
+  console.log('errors', errs);
+})().catch((e) => { console.error(e.message); process.exit(1) });

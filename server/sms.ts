@@ -61,6 +61,7 @@ export async function sendSms(cfg: ServerConfig, rawTo: string, template: Templa
   if (cfg.sms === 'afromessage') {
     const response = await fetch('https://api.afromessage.com/api/send', {
       method: 'POST',
+      signal: AbortSignal.timeout(15_000),
       headers: { authorization: `Bearer ${cfg.afro.token}`, 'content-type': 'application/json' },
       body: JSON.stringify({ to, message, ...(cfg.afro.identifierId ? { from: cfg.afro.identifierId } : {}), ...(cfg.afro.sender ? { sender: cfg.afro.sender } : {}) }),
     })
@@ -73,6 +74,7 @@ export async function sendSms(cfg: ServerConfig, rawTo: string, template: Templa
     const host = cfg.at.username === 'sandbox' ? 'https://api.sandbox.africastalking.com' : 'https://api.africastalking.com'
     const response = await fetch(`${host}/version1/messaging`, {
       method: 'POST',
+      signal: AbortSignal.timeout(15_000),
       headers: { apiKey: cfg.at.apiKey, accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ username: cfg.at.username, to, message, ...(cfg.at.from ? { from: cfg.at.from } : {}) }),
     })
@@ -84,6 +86,7 @@ export async function sendSms(cfg: ServerConfig, rawTo: string, template: Templa
 
   const response = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(cfg.twilio.sid)}/Messages.json`, {
     method: 'POST',
+    signal: AbortSignal.timeout(15_000),
     headers: { authorization: `Basic ${btoa(`${cfg.twilio.sid}:${cfg.twilio.token}`)}`, 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ To: to, Body: message, ...(cfg.twilio.service ? { MessagingServiceSid: cfg.twilio.service } : { From: cfg.twilio.from }) }),
   })

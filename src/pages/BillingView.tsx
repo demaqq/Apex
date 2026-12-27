@@ -1,9 +1,11 @@
 import { useState } from 'react'
 import { motion } from 'framer-motion'
-import { AlertTriangle, CircleDollarSign, CreditCard, Download, FileText, Send, Wallet } from 'lucide-react'
+import { AlertTriangle, Check, CircleDollarSign, CreditCard, RotateCcw, Download, FileText, Send, Wallet } from 'lucide-react'
 import { Button, DetailGrid, EmptyState, FilterSelect, Metric, Modal, PageHeader, Panel, PersonCell, SearchField, StatusBadge } from '../components/ui'
 import { invoiceTotals } from '../data'
-import { downloadCsv, formatCurrency, formatDate, today } from '../lib/format'
+import { SendReceipt } from '../components/SendReceipt'
+import { downloadCsv, formatDate, formatMoney, formatTotal, today } from '../lib/format'
+import { insurerPaid } from '../lib/telehealth'
 import { matches, usePatients } from '../lib/hooks'
 import { useHospital } from '../store/HospitalStore'
 import type { Invoice, InvoiceStatus } from '../types'
@@ -11,17 +13,29 @@ import type { Invoice, InvoiceStatus } from '../types'
 const STATUSES: InvoiceStatus[] = ['Pending', 'Claim submitted', 'Overdue', 'Paid']
 
 export default function BillingView() {
-  const { state, can, setInvoiceStatus, generateInvoice, recordPayment } = useHospital()
+  const { state, can, setInvoiceStatus, generateInvoice, recordPayment, markRefundIssued } = useHospital()
   const [generateFor, setGenerateFor] = useState('')
   const patients = usePatients()
   const [query, setQuery] = useState('')
   const [status, setStatus] = useState('all')
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [sendingId, setSendingId] = useState<string | null>(null)
   const selected = state.invoices.find((invoice) => invoice.id === selectedId) ?? null
 
-  const sumPayable = (list: Invoice[]) => list.reduce((sum, invoice) => sum + invoiceTotals(invoice).patientPayable, 0)
+  // Money refunded to the patient no longer counts, and amounts in different currencies are never added together.
+  const sumPayable = (list: Invoice[]) => formatTotal(list.map((invoice) => ({ amount: invoiceTotals(invoice).patientPayable - (invoice.refund?.to === 'Patient' ? invoice.refund.amount : 0), currency: invoice.currency })))
   const byStatus = (value: InvoiceStatus) => state.invoices.filter((invoice) => invoice.status === value)
   const outstanding = state.invoices.filter((invoice) => invoice.status !== 'Paid')
+  // Cancelled video visits that were already paid, waiting for the money to go back to the patient or the insurer.
+  const refundsDue = state.appointments
+    .flatMap((apt) => {
+      const payment = apt.payment
+      if (apt.status !== 'Cancelled' || !payment) return []
+      if (payment.refundDueAt && !payment.refundedAt) return [{ apt, payment, due: payment.refundDueAt, amount: payment.amount, insurer: false }]
+      if (payment.repayDueAt && !payment.repaidAt) return [{ apt, payment, due: payment.repayDueAt, amount: insurerPaid(state.invoices, payment.invoiceId), insurer: true }]
+      return []
+    })
+    .sort((a, b) => a.due.localeCompare(b.due))
   const filtered = state.invoices
     .filter((invoice) => {
       const patient = patients.get(invoice.patientId)
@@ -30,11 +44,11 @@ export default function BillingView() {
     .sort((a, b) => STATUSES.indexOf(a.status) - STATUSES.indexOf(b.status) || b.issuedAt.localeCompare(a.issuedAt))
 
   const exportInvoices = () => downloadCsv(`invoices-${today()}.csv`, [
-    ['Invoice', 'Patient', 'MRN', 'Issued', 'Due', 'Subtotal', 'Discount', 'Total incl. VAT', 'VAT included', 'Insurance covered', 'Patient payable', 'Insurer', 'Claim', 'Status'],
+    ['Invoice', 'Patient', 'MRN', 'Issued', 'Due', 'Subtotal', 'Discount', 'Total incl. VAT', 'VAT included', 'Insurance covered', 'Patient payable', 'Insurer', 'Claim', 'Status', 'Currency', 'Refunded', 'Refunded to'],
     ...state.invoices.map((invoice) => {
       const totals = invoiceTotals(invoice)
       const patient = patients.get(invoice.patientId)
-      return [invoice.id, patient?.name, patient?.mrn, formatDate(invoice.issuedAt), formatDate(invoice.dueAt), totals.subtotal.toFixed(2), invoice.discount.toFixed(2), totals.total.toFixed(2), totals.vat.toFixed(2), invoice.insuranceCovered.toFixed(2), totals.patientPayable.toFixed(2), invoice.insuranceProvider ?? 'Self-pay', invoice.claimId, invoice.status]
+      return [invoice.id, patient?.name, patient?.mrn, formatDate(invoice.issuedAt), formatDate(invoice.dueAt), totals.subtotal.toFixed(2), invoice.discount.toFixed(2), totals.total.toFixed(2), totals.vat.toFixed(2), invoice.insuranceCovered.toFixed(2), totals.patientPayable.toFixed(2), invoice.insuranceProvider ?? 'Self-pay', invoice.claimId, invoice.status, invoice.currency ?? state.settings.currency, invoice.refund?.amount.toFixed(2) ?? '', invoice.refund?.to ?? '']
     }),
   ])
 
@@ -51,11 +65,27 @@ export default function BillingView() {
       />
 
       <div className="metrics-grid">
-        <Metric label="Outstanding balance" value={formatCurrency(sumPayable(outstanding))} detail={`${outstanding.length} open invoices`} icon={Wallet} tone="blue" />
-        <Metric label="Awaiting insurer" value={byStatus('Claim submitted').length} detail={formatCurrency(sumPayable(byStatus('Claim submitted')))} icon={Send} tone="amber" />
-        <Metric label="Overdue" value={byStatus('Overdue').length} detail={formatCurrency(sumPayable(byStatus('Overdue')))} icon={AlertTriangle} tone="coral" />
-        <Metric label="Collected" value={formatCurrency(sumPayable(byStatus('Paid')))} detail={`${byStatus('Paid').length} paid invoices`} icon={CircleDollarSign} tone="teal" />
+        <Metric label="Outstanding balance" value={sumPayable(outstanding)} detail={`${outstanding.length} open invoices`} icon={Wallet} tone="blue" />
+        <Metric label="Awaiting insurer" value={byStatus('Claim submitted').length} detail={sumPayable(byStatus('Claim submitted'))} icon={Send} tone="amber" />
+        <Metric label="Overdue" value={byStatus('Overdue').length} detail={sumPayable(byStatus('Overdue'))} icon={AlertTriangle} tone="coral" />
+        <Metric label="Collected" value={sumPayable(byStatus('Paid'))} detail={`${byStatus('Paid').length} paid invoices`} icon={CircleDollarSign} tone="teal" />
       </div>
+
+      {refundsDue.length > 0 && <Panel title="Video visit refunds due" className="refunds-panel" action={<span className="record-hint">{refundsDue.length} to issue · {formatTotal(refundsDue.map((item) => ({ amount: item.amount, currency: item.payment.currency })))}</span>}>
+        <div className="refunds-due">
+          {refundsDue.map(({ apt, payment, due, amount, insurer }) => {
+            const patient = patients.get(apt.patientId)
+            return (
+              <div key={apt.id} className="refund-row">
+                <RotateCcw size={16} aria-hidden="true" />
+                <div><b>{patient?.name ?? apt.patientId}</b><small>{apt.service ?? 'Video visit'} · cancelled by {apt.cancelledBy === 'Patient' ? 'the patient' : 'the clinic'} {formatDate(due)} · {insurer ? `repay ${payment.insurer ?? payment.payer}` : payment.payer}{payment.provider ? ` via ${payment.provider}` : ''} · <span className="mono">{payment.reference}</span></small></div>
+                <strong>{formatMoney(amount, payment.currency)}</strong>
+                {can('billing') && <Button size="sm" variant="secondary" icon={Check} onClick={() => markRefundIssued(apt.id)}>{insurer ? 'Mark insurer repaid' : 'Mark refund issued'}</Button>}
+              </div>
+            )
+          })}
+        </div>
+      </Panel>}
 
       <Panel>
         <div className="table-toolbar">
@@ -75,9 +105,9 @@ export default function BillingView() {
                     <td>{patient && <PersonCell name={patient.name} detail={patient.mrn} />}</td>
                     <td>{invoice.insuranceProvider ?? 'Self-pay'}</td>
                     <td className={invoice.status === 'Overdue' ? 'danger-text' : ''}>{formatDate(invoice.dueAt)}</td>
-                    <td className="num">{formatCurrency(totals.total)}</td>
-                    <td className="num"><b>{formatCurrency(totals.patientPayable)}</b></td>
-                    <td><StatusBadge status={invoice.status} /></td>
+                    <td className="num">{formatMoney(totals.total, invoice.currency)}</td>
+                    <td className="num"><b>{formatMoney(totals.patientPayable, invoice.currency)}</b></td>
+                    <td><StatusBadge status={invoice.status} />{invoice.refund && <small>{invoice.refund.to === 'Patient' ? 'Refunded' : 'Insurer repaid'}</small>}</td>
                     <td className="row-actions"><Button size="sm" variant="secondary" icon={FileText} onClick={(event) => { event.stopPropagation(); setSelectedId(invoice.id) }}>Open</Button></td>
                   </tr>
                 )
@@ -88,14 +118,15 @@ export default function BillingView() {
         {filtered.length === 0 && <EmptyState icon={FileText} title="No invoices match" text="Try another search term or clear the status filter." />}
       </Panel>
 
-      {selected && <InvoiceModal invoice={selected} canBill={can('billing')} onClose={() => setSelectedId(null)} onStatus={(value) => setInvoiceStatus(selected.id, value)} onPay={(method, amount) => recordPayment(selected.id, method, amount)} />}
+      {selected && <InvoiceModal invoice={selected} canBill={can('billing')} onClose={() => setSelectedId(null)} onStatus={(value) => setInvoiceStatus(selected.id, value)} onPay={(method, amount) => recordPayment(selected.id, method, amount)} onSend={() => { setSendingId(selected.id); setSelectedId(null) }} />}
+      {sendingId && <SendReceipt invoiceId={sendingId} onClose={() => setSendingId(null)} />}
     </motion.div>
   )
 }
 
 type Method = NonNullable<Invoice['payments']>[number]['method']
 
-function InvoiceModal({ invoice, canBill, onClose, onStatus, onPay }: { invoice: Invoice; canBill: boolean; onClose: () => void; onStatus: (status: InvoiceStatus) => void; onPay: (method: Method, amount: number) => void }) {
+function InvoiceModal({ invoice, canBill, onClose, onStatus, onPay, onSend }: { invoice: Invoice; canBill: boolean; onClose: () => void; onSend: () => void; onStatus: (status: InvoiceStatus) => void; onPay: (method: Method, amount: number) => void }) {
   const [method, setMethod] = useState<Method>('Card')
   const [amount, setAmount] = useState('')
   const patients = usePatients()
@@ -110,20 +141,21 @@ function InvoiceModal({ invoice, canBill, onClose, onStatus, onPay }: { invoice:
           <thead><tr><th>Item</th><th>Code</th><th className="num">Qty</th><th className="num">Unit</th><th className="num">Amount</th></tr></thead>
           <tbody>
             {invoice.items.map((item) => (
-              <tr key={item.id}><td className="wrap"><b>{item.description}</b><small>{item.category}</small></td><td>{item.code}</td><td className="num">{item.quantity}</td><td className="num">{formatCurrency(item.unitPrice)}</td><td className="num">{formatCurrency(item.quantity * item.unitPrice)}</td></tr>
+              <tr key={item.id}><td className="wrap"><b>{item.description}</b><small>{item.category}</small></td><td>{item.code}</td><td className="num">{item.quantity}</td><td className="num">{formatMoney(item.unitPrice, invoice.currency)}</td><td className="num">{formatMoney(item.quantity * item.unitPrice, invoice.currency)}</td></tr>
             ))}
           </tbody>
         </table>
       </div>
       <dl className="totals">
-        <div><dt>Subtotal</dt><dd>{formatCurrency(totals.subtotal)}</dd></div>
-        <div><dt>Contracted discount</dt><dd>−{formatCurrency(invoice.discount)}</dd></div>
-        <div><dt>Invoice total <small>incl. VAT</small></dt><dd>{formatCurrency(totals.total)}</dd></div>
-        <div className="vat-line"><dt>of which VAT {totals.vatRate}%</dt><dd>{formatCurrency(totals.vat)}</dd></div>
-        <div><dt>Insurance covers</dt><dd>−{formatCurrency(invoice.insuranceCovered)}</dd></div>
-        <div className="grand"><dt>Patient owes</dt><dd>{formatCurrency(totals.patientPayable)}</dd></div>
+        <div><dt>Subtotal</dt><dd>{formatMoney(totals.subtotal, invoice.currency)}</dd></div>
+        <div><dt>Contracted discount</dt><dd>−{formatMoney(invoice.discount, invoice.currency)}</dd></div>
+        <div><dt>Invoice total <small>incl. VAT</small></dt><dd>{formatMoney(totals.total, invoice.currency)}</dd></div>
+        <div className="vat-line"><dt>of which VAT {totals.vatRate}%</dt><dd>{formatMoney(totals.vat, invoice.currency)}</dd></div>
+        <div><dt>Insurance covers</dt><dd>−{formatMoney(invoice.insuranceCovered, invoice.currency)}</dd></div>
+        <div className="grand"><dt>Patient owes</dt><dd>{formatMoney(totals.patientPayable, invoice.currency)}</dd></div>
       </dl>
-      {(invoice.payments ?? []).length > 0 && <div className="payments-list"><span className="detail-heading">Payments</span>{invoice.payments!.map((pay, index) => <p key={index}><b>{formatCurrency(pay.amount)}</b> · {pay.method} · {formatDate(pay.at)} · {pay.by}</p>)}</div>}
+      {(invoice.payments ?? []).length > 0 && <div className="payments-list"><span className="detail-heading">Payments</span>{invoice.payments!.map((pay, index) => <p key={index}><b>{formatMoney(pay.amount, invoice.currency)}</b> · {pay.method} · {formatDate(pay.at)} · {pay.by}</p>)}</div>}
+      {invoice.refund && <p className="record-hint">{formatMoney(invoice.refund.amount, invoice.currency)} paid back to the {invoice.refund.to === 'Patient' ? 'patient' : 'insurer or employer'} on {formatDate(invoice.refund.at)}.</p>}
       {canBill && invoice.status !== 'Paid' && (
         <div className="payment-form">
           <label className="form-field"><span>Payment method</span><select value={method} onChange={(event) => setMethod(event.target.value as Method)}>{(['Card', 'Cash', 'Mobile money', 'Bank transfer'] as Method[]).map((value) => <option key={value}>{value}</option>)}</select></label>
@@ -133,6 +165,7 @@ function InvoiceModal({ invoice, canBill, onClose, onStatus, onPay }: { invoice:
       )}
       <div className="modal-footer">
         <Button variant="ghost" onClick={onClose}>Close</Button>
+        {canBill && <Button variant="secondary" icon={Send} onClick={onSend}>{invoice.status === 'Paid' ? 'Send receipt' : 'Send invoice'}</Button>}
         {canBill && invoice.status !== 'Paid' && invoice.insuranceProvider && <div className="footer-actions">
           {invoice.status !== 'Claim submitted' && <Button variant="secondary" icon={Send} onClick={() => onStatus('Claim submitted')}>Submit claim</Button>}
           {invoice.status === 'Claim submitted' && !(invoice.payments ?? []).some((pay) => pay.method === 'Insurer') && <Button variant="secondary" icon={CircleDollarSign} onClick={() => onPay('Insurer', invoice.insuranceCovered)}>Record insurer settlement</Button>}

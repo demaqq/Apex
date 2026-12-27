@@ -3,8 +3,8 @@ import { Link, useNavigate } from 'react-router-dom'
 import { AlertTriangle, CalendarClock, CalendarPlus, Camera, CheckCircle2, ClipboardList, CreditCard, Download, LogOut, MessageSquareText, Pill, Printer, Send, ShieldCheck, Star, Stethoscope, Timer, UserPlus, Video, X, Zap } from 'lucide-react'
 import { Brand, Button, Chip, DepartmentIcon } from '../components/ui'
 import { downloadHtml, printHtml } from '../lib/diagnostics'
-import { formatCurrency, formatDateTime, relativeTime } from '../lib/format'
-import { avsHtml, downscalePhoto, estimatedWait, FREQUENCY, freeSlots, GAD7, isRefundable, onDemandQueue, PAYERS, PHQ9, pharmacies, pharmacyName, priceOf, selfHarmFlag, serviceFor, TELE_CATEGORIES, videoCatalogue } from '../lib/telehealth'
+import { formatCurrency, formatMoney, formatDateTime, relativeTime } from '../lib/format'
+import { avsHtml, downscalePhoto, estimatedWait, FREQUENCY, freeSlots, GAD7, onDemandQueue, patientCancelNotice, patientPaid, PAYERS, PHQ9, pharmacies, pharmacyName, priceOf, selfHarmFlag, serviceFor, TELE_CATEGORIES, videoCatalogue } from '../lib/telehealth'
 import { useHospital, type ThreadInput, type VideoVisitRequest } from '../store/HospitalStore'
 import { alreadyProcessed, clearPending, clearReturnParams, markProcessed, PROVIDER_NAME, readPending, returnParams, savePending, startCheckout, useIntegrations, verifyCheckout, type Integrations } from '../lib/integrations'
 import type { Appointment, DepartmentId, Patient, TeleIntake, TeleService, VisitPayer } from '../types'
@@ -70,7 +70,7 @@ export default function CarePortal() {
         setView('messages'); setReturned({ notice: { tone: 'ok', text: `Paid ${result.amount.toFixed(2)} ${result.currency} — your message has been sent.` } })
       }
     } catch (error) {
-      setReturned({ notice: { tone: 'warn', text: error instanceof Error ? error.message : 'Could not check the payment.', retry: true } })
+      setReturned({ notice: { tone: 'warn', text: error instanceof Error ? error.message : 'We could not check your payment just now. Your card has not been charged twice; press Check again in a moment.', retry: true } })
     }
   }
   useEffect(() => { void settle() }, []) // eslint-disable-line react-hooks/exhaustive-deps
@@ -268,11 +268,11 @@ function VisitWizard({ patient, onDemand, preset, onDone }: { patient: Patient; 
         const checkout = await startCheckout(serviceId, { name: patient.name, phone: payment.payer === 'Mobile money' ? payment.walletPhone : patient.phone, email: patient.email })
         savePending({ kind: 'visit', reference: checkout.reference, provider: checkout.provider, amount: checkout.amount, patientId: patient.id, payload: request, at: new Date().toISOString() })
         window.location.assign(checkout.checkoutUrl)
-      } catch (failure) { setRedirecting(false); setError(failure instanceof Error ? failure.message : 'Could not start the payment.') }
+      } catch (failure) { setRedirecting(false); setError(failure instanceof Error ? failure.message : 'The payment page could not be opened. Nothing was charged. Please try again, or pay by another method.') }
       return
     }
     const result = requestVideoVisit(request)
-    if (!result) { setError('That could not be booked. Please choose another time.'); return }
+    if (!result) { setError('That time has just been taken, or the visit could not be saved. Choose another time below and try again. Nothing was charged.'); return }
     setDone(result)
   }
 
@@ -461,15 +461,18 @@ function Receipt({ appointmentId, reference, amount, onDone }: { appointmentId: 
 }
 
 function QueueStatus({ apt }: { apt: Appointment }) {
-  const { state } = useHospital()
+  const { state, cancelVideoVisit } = useHospital()
   const navigate = useNavigate()
+  const [confirmLeave, setConfirmLeave] = useState(false)
   const queue = onDemandQueue(state.appointments)
   const position = queue.findIndex((item) => item.id === apt.id)
   const patient = state.patients.find((item) => item.id === apt.patientId)
   const name = patient?.name ?? ''
   if (apt.clinician) return <div className="portal-ready" role="status"><Video size={18} /><div><b>{apt.clinician} is ready for you</b><span>Join the video room now.</span></div><Button icon={Video} onClick={() => enterRoom(navigate, apt.joinCode, name)}>Join now</Button></div>
   return (
-    <div className="portal-queue-hint" role="status"><Timer size={18} /><div><b>{position >= 0 ? `You are number ${position + 1} in the queue` : 'You are in the queue'}</b><span>About {estimatedWait(Math.max(0, position), state.staff)} minutes. You can wait in the video room so the doctor can bring you straight in.</span></div><Button size="sm" icon={Video} onClick={() => enterRoom(navigate, apt.joinCode, name)}>Wait in the video room</Button></div>
+    <div className="portal-queue-hint" role="status"><Timer size={18} /><div><b>{position >= 0 ? `You are number ${position + 1} in the queue` : 'You are in the queue'}</b><span>About {estimatedWait(Math.max(0, position), state.staff)} minutes. Keep this page open, or wait in the video room so the doctor can bring you straight in.</span></div><Button size="sm" icon={Video} onClick={() => enterRoom(navigate, apt.joinCode, name)}>Wait in the video room</Button>{confirmLeave
+        ? <span className="portal-queue-confirm"><span className="record-hint">Leave the queue? {patientCancelNotice(apt)}</span><Button size="sm" variant="danger" onClick={() => { cancelVideoVisit(apt.id, 'Patient'); setConfirmLeave(false) }}>Leave the queue</Button><Button size="sm" variant="ghost" onClick={() => setConfirmLeave(false)}>Stay</Button></span>
+        : <Button size="sm" variant="ghost" onClick={() => setConfirmLeave(true)}>Leave the queue…</Button>}</div>
   )
 }
 
@@ -491,20 +494,19 @@ function MyVisits({ patient, onFollowUp }: { patient: Patient; onFollowUp: (apt:
       <h2>Upcoming</h2>
       {upcoming.length === 0 && <p className="record-hint">No upcoming visits.</p>}
       {upcoming.map((apt) => {
-        const refundable = isRefundable(apt)
         return (
           <article key={apt.id} className="portal-visit">
             <header><div><b>{apt.onDemand && !apt.clinician ? 'On-demand · next available doctor' : `${formatDateTime(apt.startsAt)} · ${apt.clinician}`}</b><small>{apt.service ?? 'Video visit'} · {apt.reason} · code <span className="mono">{apt.joinCode}</span></small></div>{apt.status === 'In progress' ? <Chip tone="accent">Doctor is in the room</Chip> : apt.onDemand && !apt.clinician ? <Chip tone="warning">In the queue</Chip> : <Chip tone="neutral">{relativeTime(apt.startsAt)}</Chip>}</header>
             {apt.onDemand && apt.status === 'Scheduled' && <QueueStatus apt={apt} />}
             <div className="portal-row">
               <label className="form-field"><span>Pharmacy</span><select value={apt.pharmacy ?? 'in-house'} onChange={(event) => setVisitPharmacy(apt.id, event.target.value)} aria-label={`Pharmacy for ${apt.id}`}>{places.map((place) => <option key={place.id} value={place.id}>{place.name}</option>)}</select></label>
-              {apt.payment && <span className="record-hint">Paid {formatCurrency(apt.payment.amount)} by {apt.payment.payer.toLowerCase()} · <span className="mono">{apt.payment.reference}</span></span>}
+              {apt.payment && <span className="record-hint">{patientPaid(apt.payment) ? `Paid ${formatMoney(apt.payment.amount, apt.payment.currency)} by ${apt.payment.payer.toLowerCase()}` : `${formatCurrency(apt.payment.amount)} billed to ${apt.payment.insurer ?? apt.payment.payer.toLowerCase()}`} · <span className="mono">{apt.payment.reference}</span></span>}
               {apt.reminders?.sent.length ? <span className="record-hint">Last reminder {relativeTime(apt.reminders.sent[apt.reminders.sent.length - 1].at)}</span> : null}
             </div>
             <footer>
               {!apt.onDemand && <Button size="sm" icon={Video} disabled={!open(apt)} onClick={() => join(apt)}>{open(apt) ? 'Join' : 'Join opens 10 min before'}</Button>}
               {apt.status === 'Scheduled' && (confirming === apt.id
-                ? <><span className="record-hint">{refundable ? 'You will get a full refund.' : 'Less than 2 hours to go: this visit is not refundable.'}</span><Button size="sm" variant="danger" onClick={() => { cancelVideoVisit(apt.id, 'Patient'); setConfirming(null) }}>Cancel visit</Button><Button size="sm" variant="ghost" onClick={() => setConfirming(null)}>Keep it</Button></>
+                ? <><span className="record-hint">{patientCancelNotice(apt)}</span><Button size="sm" variant="danger" onClick={() => { cancelVideoVisit(apt.id, 'Patient'); setConfirming(null) }}>Cancel visit</Button><Button size="sm" variant="ghost" onClick={() => setConfirming(null)}>Keep it</Button></>
                 : <Button size="sm" variant="ghost" onClick={() => setConfirming(apt.id)}>Cancel…</Button>)}
             </footer>
           </article>
@@ -525,7 +527,7 @@ function PastVisit({ apt, patient, onFollowUp }: { apt: Appointment; patient: Pa
   const html = () => avsHtml(apt, patient, state.settings.name)
   return (
     <article className="portal-visit">
-      <header><div><b>{formatDateTime(apt.startsAt)} · {apt.clinician || 'Video visit'}</b><small>{apt.service ?? 'Video visit'} · {apt.reason}</small></div>{apt.status === 'Cancelled' ? <Chip tone="neutral">Cancelled{apt.payment?.refundedAt ? ' · refunded' : ''}</Chip> : <Chip tone="success">Completed</Chip>}</header>
+      <header><div><b>{formatDateTime(apt.startsAt)} · {apt.clinician || 'Video visit'}</b><small>{apt.service ?? 'Video visit'} · {apt.reason}</small></div>{apt.status === 'Cancelled' ? <Chip tone="neutral">Cancelled{apt.payment?.refundedAt ? ' · refunded' : apt.payment?.refundDueAt ? ' · refund due' : apt.payment?.claimWithdrawnAt ? ' · claim withdrawn' : apt.payment?.repayDueAt ? ' · insurer repaid by the clinic' : ''}</Chip> : <Chip tone="success">Completed</Chip>}</header>
       {s && <div className="portal-avs">
         <span className="detail-heading"><ClipboardList size={13} /> After-visit summary</span>
         <p><b>Diagnosis:</b> {s.diagnosis}</p>
@@ -578,11 +580,11 @@ function Messages({ patient }: { patient: Patient }) {
         const checkout = await startCheckout('SV-17', { name: patient.name, phone: payment.payer === 'Mobile money' ? payment.walletPhone : patient.phone, email: patient.email })
         savePending({ kind: 'message', reference: checkout.reference, provider: checkout.provider, amount: checkout.amount, patientId: patient.id, payload: draft, at: new Date().toISOString() })
         window.location.assign(checkout.checkoutUrl)
-      } catch (failure) { setRedirecting(false); setError(failure instanceof Error ? failure.message : 'Could not start the payment.') }
+      } catch (failure) { setRedirecting(false); setError(failure instanceof Error ? failure.message : 'The payment page could not be opened. Nothing was charged. Please try again, or pay by another method.') }
       return
     }
     const id = openThread(draft)
-    if (!id) { setError('Your message could not be sent.'); return }
+    if (!id) { setError('Your message could not be sent. Check the subject and question, then try again. Nothing was charged.'); return }
     setError(''); setComposing(false); setOpenId(id); setForm({ department: GP_DEPARTMENT, subject: '', text: '', photos: [], confidential: false })
   }
 

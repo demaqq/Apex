@@ -5,15 +5,17 @@ import { DEFAULT_FEES, nextQueueNo, orderBilling, payerCover, VISIT_LABEL, visit
 import { DEFAULT_GRADE, gradeById, gradeLabel, rankOf } from '../lib/grades'
 import { canAssess, levelOf, professionOf, ROLE_LEVELS } from '../lib/teaching'
 import { createInitialState, defaultSettings, departmentSeed, invoiceTotals, phoneFor, roleProfiles, setVatRate } from '../data'
-import { setCurrency, setExportAudit } from '../lib/format'
+import { formatMoney, setCurrency, setExportAudit } from '../lib/format'
 import { onExternalChange, readSecure, writeSecure } from '../lib/secureStore'
 import { chainEvent, clearFailures, clearSessionStart, DEFAULT_SECURITY, markSessionStart, sessionStartedAt } from '../lib/security'
 import { PRINTOUT } from '../lib/diagnostics'
 import { makeJoinCode } from '../lib/telecall'
 import { appLink, loadIntegrations, sendTemplateSms, type SmsTemplate } from '../lib/integrations'
-import { dueReminders, isRefundable, IN_HOUSE, MESSAGE_SERVICE, paymentReference, pharmacyName, priceOf, reminderText, serviceFor, visitInvoice } from '../lib/telehealth'
+import { cancellationOutcome, dueReminders, insurerPaid, IN_HOUSE, MESSAGE_SERVICE, paymentReference, pharmacyName, priceOf, reminderText, serviceFor, visitInvoice } from '../lib/telehealth'
 import { DEFAULT_PRICES, estimateBill, isOn, moduleForRole, MODULES } from '../lib/modules'
 import { setReceptionGate } from '../lib/clinical'
+import { imagingFormFor } from '../lib/imagingForms'
+import { canVerifyReport, labFormFor, labRows, labSummary, specimenOf } from '../lib/labForms'
 import { canAdvanceOrder, orderStage, patientNews2, stagesFor, statusForStage } from '../lib/clinical'
 import type {
   AppointmentStatus,
@@ -45,6 +47,7 @@ import type {
   DepartmentId,
   HospitalState,
   InvoiceStatus,
+  LabReport,
   OrderStatus,
   Patient,
   Permission,
@@ -167,6 +170,9 @@ interface HospitalContextValue {
   portalRegister: (input: { name: string; age: number; sex: Patient['sex']; phone: string; email?: string }) => { id: string; mrn: string }
   requestVideoVisit: (input: VideoVisitRequest) => { id: string; joinCode: string; reference: string; amount: number } | null
   cancelVideoVisit: (id: string, by: 'Patient' | 'Staff') => void
+  /** Staff confirm that a cancelled visit's money went back to the patient. */
+  markRefundIssued: (id: string) => void
+  recordReceiptSent: (invoiceId: string, channel: 'WhatsApp' | 'Telegram', contact: { phone?: string; telegram?: string }) => void
   updateIntake: (id: string, intake: TeleIntake) => void
   rateVisit: (id: string, stars: number, comment: string) => void
   setVisitPharmacy: (id: string, pharmacy: string) => void
@@ -192,7 +198,7 @@ interface HospitalContextValue {
   addHandover: (patientId: string, to: string, note: string) => void
   acknowledgeHandover: (id: string) => void
   registerPatient: (input: { name: string; age: number; sex: Patient['sex']; phone: string; insurance: string; complaint: string }) => void
-  receptionCheckIn: (input: CheckInInput) => string
+  receptionCheckIn: (input: CheckInInput) => { queueNo: string; invoiceId: string }
   settleAtReception: (patientId: string, method: 'Cash' | 'Card' | 'Mobile money') => void
   opdCall: (patientId: string, room: string) => void
   opdFinish: (patientId: string, outcome: OpdOutcome) => void
@@ -207,6 +213,8 @@ interface HospitalContextValue {
   saveEvaluation: (patientId: string, evaluation: Omit<Evaluation, 'id' | 'at' | 'by'>) => void
   dischargeWithSummary: (patientId: string, summary: Omit<DischargeSummary, 'at' | 'by'>) => void
   rejectSpecimen: (orderId: string, reason: string) => void
+  /** Saves a laboratory result or imaging report form, and verifies it in the same step when asked and allowed. */
+  saveReport: (orderId: string, input: { values: Record<string, string>; comment: string; calledTo?: string }, verify: boolean) => boolean
   saveAssessment: (patientId: string, values: Record<string, string>, summary: string) => void
   recordGrowth: (patientId: string, entry: { ageYears: number; weightKg: number; heightCm: number; muacCm?: number; headCm?: number }) => void
   recordPayment: (invoiceId: string, method: NonNullable<Invoice['payments']>[number]['method'], amount: number) => void
@@ -293,6 +301,20 @@ function mergeById<T extends { id: string }>(saved: unknown, seed: T[]): T[] {
   return [...(saved as T[]), ...seed.filter((item) => !ids.has(item.id))]
 }
 
+/** Visits refunded, or paid in another currency, before invoices recorded either: carry it over from the visit. */
+function withVisitPayments(invoices: Invoice[], appointments: Appointment[]) {
+  const byInvoice = new Map(appointments.flatMap((apt) => apt.payment && (apt.payment.refundedAt || apt.payment.currency) ? [[apt.payment.invoiceId, apt.payment] as const] : []))
+  return invoices.map((inv) => {
+    const payment = byInvoice.get(inv.id)
+    if (!payment) return inv
+    return {
+      ...inv,
+      ...(payment.currency && !inv.currency ? { currency: payment.currency } : {}),
+      ...(payment.refundedAt && !inv.refund ? { refund: { at: payment.refundedAt, amount: payment.amount, to: 'Patient' as const } } : {}),
+    }
+  })
+}
+
 function loadState(): HospitalState {
   // Decrypted at start-up (see lib/secureStore).
   return fromSaved(readSecure(DATA_KEY))
@@ -312,7 +334,7 @@ function fromSaved(saved: string | null): HospitalState {
       activities: Array.isArray(parsed.activities) ? parsed.activities : seed.activities,
       formulary: mergeById(parsed.formulary, seed.formulary),
       prescriptions: mergeById(parsed.prescriptions, seed.prescriptions),
-      invoices: mergeById(parsed.invoices, seed.invoices),
+      invoices: withVisitPayments(mergeById(parsed.invoices, seed.invoices), mergeById(parsed.appointments, seed.appointments)),
       appointments: mergeById(parsed.appointments, seed.appointments),
       // Custom permission lists saved before history/examination writing became its own privilege keep that ability.
       staff: mergeById(parsed.staff, seed.staff).map((member) => member.permissions && member.roleId && ROLE_PERMISSIONS[member.roleId]?.includes('clinical-notes') && member.permissions.includes('notes') && !member.permissions.includes('clinical-notes') ? { ...member, permissions: [...member.permissions, 'clinical-notes' as Permission] } : member),
@@ -416,6 +438,7 @@ export const ROLE_HOME: Record<RoleId, string> = {
 }
 
 export function HospitalProvider({ children }: { children: ReactNode }) {
+  const [startedFromSaved] = useState(() => readSecure(DATA_KEY) !== null)
   const [state, setState] = useState<HospitalState>(loadState)
   const [currentRole, setCurrentRole] = useState<RoleId | null>(loadSessionRole)
   const [currentDepartment, setCurrentDepartment] = useState<DepartmentId | null>(loadSessionDepartment)
@@ -454,13 +477,14 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
   }, [dismissToast])
 
   // Another tab on this device changed the record (e.g. a patient joined the video queue): take its copy.
-  const external = useRef<string | null>(null)
-  useEffect(() => onExternalChange(DATA_KEY, (value) => { external.current = value; setState(fromSaved(value)) }), [])
+  // No copy that came from storage is ever saved again. Copies can arrive in quick succession (a booking, then its SMS
+  // record), so all of them are remembered: saving the first one after the second would undo the other tab's work.
+  const stored = useRef(new WeakSet<HospitalState>(startedFromSaved ? [state] : []))
+  useEffect(() => onExternalChange(DATA_KEY, (value) => { const next = fromSaved(value); stored.current.add(next); setState(next) }), [])
 
   useEffect(() => {
+    if (stored.current.has(state)) return
     const json = JSON.stringify(state)
-    if (external.current !== null && json === external.current) { external.current = null; return }
-    external.current = null
     // Saved encrypted (AES-GCM, device key) where the browser supports it.
     writeSecure(DATA_KEY, json, () => {
       if (!storageWarned.current) {
@@ -977,10 +1001,10 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       next: {
         ...previous,
         appointments: [...previous.appointments, appointment],
-        invoices: [visitInvoice(invoiceId, patient.id, serviceId, name, price, input.payer, input.insurer, now), ...previous.invoices],
+        invoices: [{ ...visitInvoice(invoiceId, patient.id, serviceId, name, price, input.payer, input.insurer, now), ...(input.gateway?.currency ? { currency: input.gateway.currency } : {}) }, ...previous.invoices],
         patients: withTimeline(previous.patients, patient.id, { type: 'note', title: input.onDemand ? 'Joined the on-demand video queue' : 'Video visit booked', detail: confidential ? 'Confidential mental-health session booked on the patient portal.' : `${input.service}${input.onDemand ? ' · next available clinician' : ` with ${input.clinician} on ${new Date(input.startsAt!).toLocaleString()}`}. Reason: ${input.reason.trim()}. Paid by ${input.payer.toLowerCase()} (${reference}).`, author: PORTAL, department: input.department }),
       },
-      actor: PORTAL, action: `${input.onDemand ? 'joined the video queue' : 'booked a video visit'} for ${patient.name} (${id})`, department: input.department, patientId: patient.id,
+      actor: PORTAL, action: `${input.onDemand ? 'joined the video queue' : 'booked a video visit'} for ${patient.name} (${id})${input.gateway ? `, paid ${input.gateway.amount.toFixed(2)} via ${input.gateway.provider} (${input.gateway.reference}, verified)` : ''}`, department: input.department, patientId: patient.id,
     }))
     const doctor = input.onDemand ? 'the next available doctor' : input.clinician!
     smsNotify(patient.id, input.onDemand ? 'queued' : 'booked', { doctor, when: input.onDemand ? 'now' : new Date(input.startsAt!).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }), code: joinCode, link: appLink(`/join/${joinCode}`) }, id)
@@ -989,27 +1013,55 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
 
   const cancelVideoVisit = useCallback((id: string, by: 'Patient' | 'Staff') => {
     const actor = by === 'Patient' ? PORTAL : actorName('Clinical team')
+    const before = stateRef.current.appointments.find((item) => item.id === id)
     commit((previous) => {
       const apt = previous.appointments.find((item) => item.id === id)
       if (!apt || apt.status === 'Completed' || apt.status === 'Cancelled') return null
-      // Full refund when cancelled by the clinic, or by the patient more than 2 hours before (always for the on-demand queue).
-      const refund = Boolean(apt.payment) && (by === 'Staff' || isRefundable(apt))
+      const outcome = cancellationOutcome(apt, by, insurerPaid(previous.invoices, apt.payment?.invoiceId) > 0)
+      const now = new Date().toISOString()
+      const payment = !apt.payment ? undefined : outcome === 'refund' ? { ...apt.payment, refundDueAt: now } : outcome === 'claim' ? { ...apt.payment, claimWithdrawnAt: now } : outcome === 'repay' ? { ...apt.payment, repayDueAt: now } : apt.payment
       return {
         next: {
           ...previous,
-          appointments: previous.appointments.map((item) => item.id === id ? { ...item, status: 'Cancelled' as const, cancelledBy: by, ...(refund && item.payment ? { payment: { ...item.payment, refundedAt: new Date().toISOString() } } : {}) } : item),
-          invoices: refund ? previous.invoices.map((inv) => inv.id === apt.payment!.invoiceId ? { ...inv, discount: inv.items.reduce((sum, line) => sum + line.unitPrice * line.quantity, 0), status: 'Paid' as const, paidAt: new Date().toISOString() } : inv) : previous.invoices,
+          appointments: previous.appointments.map((item) => item.id === id ? { ...item, status: 'Cancelled' as const, cancelledBy: by, ...(payment ? { payment } : {}) } : item),
+          // A refund or insurer repayment is tracked on the visit until the billing office issues it, so the invoice keeps its payment.
+          // A withdrawn claim leaves nothing to collect from the payer or the patient.
+          invoices: outcome === 'claim' ? previous.invoices.map((inv) => inv.id === apt.payment!.invoiceId ? { ...inv, insuranceCovered: 0, discount: inv.items.reduce((sum, line) => sum + line.unitPrice * line.quantity, 0), status: 'Paid' as const, paidAt: now } : inv) : previous.invoices,
         },
-        actor, action: `cancelled video visit ${id}${refund ? ' with a full refund' : ''}`, department: apt.department, patientId: apt.patientId,
+        actor, action: `cancelled video visit ${id}${outcome === 'refund' ? ' (refund due from the billing office)' : outcome === 'claim' ? ' (insurer or employer claim withdrawn)' : outcome === 'repay' ? ' (repayment due to the insurer or employer)' : ''}`, department: apt.department, patientId: apt.patientId,
       }
     })
-    const apt = stateRef.current.appointments.find((item) => item.id === id)
-    if (apt && apt.status !== 'Completed' && apt.status !== 'Cancelled') {
-      const refund = Boolean(apt.payment) && (by === 'Staff' || isRefundable(apt))
-      smsNotify(apt.patientId, 'cancelled', { code: apt.joinCode ?? id, refund: refund ? `A full refund of ${apt.payment!.amount} is on its way.` : 'This late cancellation is not refundable.' }, id)
+    if (before && before.status !== 'Completed' && before.status !== 'Cancelled') {
+      const outcome = cancellationOutcome(before, by, insurerPaid(stateRef.current.invoices, before.payment?.invoiceId) > 0)
+      smsNotify(before.patientId, 'cancelled', { code: before.joinCode ?? id, refund: outcome === 'refund' ? `A full refund of ${formatMoney(before.payment!.amount, before.payment!.currency)} is on its way.` : outcome === 'claim' ? 'The claim to your insurer or employer has been withdrawn.' : outcome === 'repay' ? 'Your insurer or employer will be repaid. You owe nothing.' : before.payment ? 'This late cancellation is not refundable.' : '' }, id)
+      notify(outcome === 'refund' ? 'Visit cancelled. Refund due from the billing office' : outcome === 'claim' ? 'Visit cancelled. Claim withdrawn' : outcome === 'repay' ? 'Visit cancelled. The insurer has already paid, so a repayment is due' : 'Visit cancelled', 'info')
     }
-    notify(by === 'Patient' ? 'Visit cancelled' : 'Visit cancelled and refunded', 'info')
   }, [actorName, commit, notify, smsNotify])
+
+  const markRefundIssued = useCallback((id: string) => {
+    // Recording that money went back is a finance action: only roles with the billing privilege may do it.
+    if (denied(['billing'], 'record refunds')) return
+    const actor = actorName('Billing office')
+    commit((previous) => {
+      const apt = previous.appointments.find((item) => item.id === id)
+      const payment = apt?.payment
+      if (!apt || !payment) return null
+      const toPatient = Boolean(payment.refundDueAt && !payment.refundedAt)
+      if (!toPatient && !(payment.repayDueAt && !payment.repaidAt)) return null
+      const at = new Date().toISOString()
+      const amount = toPatient ? payment.amount : insurerPaid(previous.invoices, payment.invoiceId)
+      return {
+        next: {
+          ...previous,
+          appointments: previous.appointments.map((item) => item.id === id ? { ...item, payment: { ...payment, ...(toPatient ? { refundedAt: at } : { repaidAt: at }) } } : item),
+          // The invoice records the money going back, so it no longer counts as collected.
+          invoices: previous.invoices.map((inv) => inv.id === payment.invoiceId ? { ...inv, refund: { at, amount, to: toPatient ? 'Patient' as const : 'Insurer' as const } } : inv),
+        },
+        actor, action: toPatient ? `issued the refund for video visit ${id}` : `repaid the insurer or employer for video visit ${id}`, department: apt.department, patientId: apt.patientId,
+      }
+    })
+    notify('Marked as paid back')
+  }, [actorName, commit, notify, denied])
 
   const updateIntake = useCallback((id: string, intake: TeleIntake) => {
     setState((previous) => ({ ...previous, appointments: previous.appointments.map((item) => item.id === id && item.status === 'Scheduled' ? { ...item, intake } : item) }))
@@ -1079,7 +1131,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
     // Replies are promised within one working day.
     const due = new Date(now.getTime() + 24 * 3_600_000); if (due.getDay() === 6) due.setDate(due.getDate() + 2); if (due.getDay() === 0) due.setDate(due.getDate() + 1)
     const thread: MessageThread = { id, patientId: patient.id, department: input.department, subject: input.subject.trim(), status: 'Awaiting reply', openedAt: now.toISOString(), dueAt: due.toISOString(), fee: price, invoiceId, confidential: input.confidential, ...(input.gateway ? { paymentReference: input.gateway.reference, paymentProvider: input.gateway.provider } : {}), messages: [{ id: makeId('m'), at: now.toISOString(), from: 'Patient', name: patient.name, text: input.text.trim(), photos: input.photos }] }
-    commit((previous) => ({ next: { ...previous, messageThreads: [thread, ...previous.messageThreads], invoices: [visitInvoice(invoiceId, patient.id, MESSAGE_SERVICE, name, price, input.payer, input.insurer, now.toISOString()), ...previous.invoices] }, actor: PORTAL, action: `sent a secure message to ${unitName(input.department)} (${id})`, department: input.department, patientId: patient.id }))
+    commit((previous) => ({ next: { ...previous, messageThreads: [thread, ...previous.messageThreads], invoices: [{ ...visitInvoice(invoiceId, patient.id, MESSAGE_SERVICE, name, price, input.payer, input.insurer, now.toISOString()), ...(input.gateway?.currency ? { currency: input.gateway.currency } : {}) }, ...previous.invoices] }, actor: PORTAL, action: `sent a secure message to ${unitName(input.department)} (${id})${input.gateway ? `, paid ${input.gateway.amount.toFixed(2)} via ${input.gateway.provider} (${input.gateway.reference}, verified)` : ''}`, department: input.department, patientId: patient.id }))
     return id
   }, [commit])
 
@@ -1212,17 +1264,19 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       const patient = order && previous.patients.find((item) => item.id === order.patientId)
       if (!order || !patient || !images.length) return null
       const stamped = images.map((image) => ({ ...image, by: actor }))
+      // Attaching the first images is itself the "images taken" step.
+      const taken = !order.externalProviderId && orderStage(order) === 0 && Boolean(currentRole) && canAdvanceOrder(order, currentRole!)
       return {
         next: {
           ...previous,
-          orders: previous.orders.map((item) => item.id === orderId ? { ...item, images: [...(item.images ?? []), ...stamped] } : item),
+          orders: previous.orders.map((item) => item.id === orderId ? { ...item, images: [...(item.images ?? []), ...stamped], ...(taken ? { acquired: { by: actor, at: new Date().toISOString() }, stage: 1, status: 'in-progress' as const } : {}) } : item),
           patients: withTimeline(previous.patients, patient.id, { type: 'result', title: `Images attached · ${order.title}`, detail: `${images.length} image${images.length > 1 ? 's' : ''}${images[0].caption ? `: ${images.map((image) => image.caption).filter(Boolean).join('; ')}` : ''}.`, author: actor, department: order.department, orderId }),
         },
         actor, action: `attached ${images.length} image${images.length > 1 ? 's' : ''} to ${order.title} for ${patient.name}`, department: order.department, patientId: patient.id,
       }
     })
     notify(`${images.length} image${images.length > 1 ? 's' : ''} attached`)
-  }, [actorName, commit, notify])
+  }, [actorName, commit, notify, currentRole])
 
   const removeImage = useCallback((orderId: string, imageId: string) => {
     const actor = actorName('Radiology')
@@ -1236,6 +1290,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
   const advanceOrder = useCallback((orderId: string, result?: string, toStage?: number) => {
     const target = stateRef.current.orders.find((item) => item.id === orderId)
     if (target && currentRole && !canAdvanceOrder(target, currentRole)) { notify(target.kind === 'Imaging' && currentRole === 'radiographer' ? 'Only the radiologist reports imaging studies' : 'This step belongs to another role', 'warning'); return }
+    if ((target?.kind === 'Laboratory' || target?.kind === 'Imaging') && !target.externalProviderId && (toStage ?? orderStage(target) + 1) >= stagesFor(target).length - 1 && !canVerifyReport(target.kind, currentRole, myLevel)) { notify('Someone qualified has to verify this', 'warning'); return }
     const actor = actorName('Clinical team')
     commit((previous) => {
       const order = previous.orders.find((item) => item.id === orderId)
@@ -1244,18 +1299,59 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       const stages = stagesFor(order)
       const next = Math.min(toStage ?? orderStage(order) + 1, stages.length - 1)
       const status = statusForStage(order, next)
-      const specimen = order.kind === 'Laboratory' && !order.externalProviderId && next === 1 ? { id: `SP-${Math.floor(1000 + Math.random() * 9000)}`, type: /gas/i.test(order.title) ? 'Arterial blood' : /culture/i.test(order.title) ? 'Blood culture bottles' : 'Venous blood', collectedBy: actor, collectedAt: new Date().toISOString() } : order.specimen
+      const specimen = order.kind === 'Laboratory' && !order.externalProviderId && next === 1 ? { id: `SP-${Math.floor(1000 + Math.random() * 9000)}`, type: specimenOf(order, previous.investigations), collectedBy: actor, collectedAt: new Date().toISOString() } : order.specimen
       return {
         next: {
           ...previous,
-          orders: previous.orders.map((item) => item.id === orderId ? { ...item, stage: next, status, specimen, result: result ?? item.result } : item),
+          orders: previous.orders.map((item) => item.id === orderId ? { ...item, stage: next, status, specimen, ...(item.kind === 'Imaging' && !item.externalProviderId && !item.acquired ? { acquired: { by: actor, at: new Date().toISOString() } } : {}), result: result ?? item.result, ...(item.report && status === 'completed' && !item.report.verifiedBy ? { report: { ...item.report, verifiedBy: actor, verifiedAt: new Date().toISOString() } } : {}) } : item),
           patients: withTimeline(previous.patients, patient.id, { type: status === 'completed' || result ? 'result' : 'order', title: `${order.title}: ${stages[next].toLowerCase()}`, detail: result || `${order.kind} order moved to “${stages[next]}” by ${actor}.`, author: actor, department: order.department, orderId: order.id }),
         },
         actor, action: `marked ${order.title} ${stages[next].toLowerCase()} for ${patient.name}`, department: order.department, patientId: patient.id,
       }
     })
     notify('Order updated')
-  }, [actorName, commit, notify, currentRole])
+  }, [actorName, commit, notify, currentRole, myLevel])
+
+  const saveReport = useCallback((orderId: string, input: { values: Record<string, string>; comment: string; calledTo?: string }, verify: boolean) => {
+    const target = stateRef.current.orders.find((item) => item.id === orderId)
+    if (!target || (target.kind !== 'Laboratory' && target.kind !== 'Imaging')) return false
+    const imaging = target.kind === 'Imaging'
+    const outside = Boolean(target.externalProviderId)
+    if (currentRole && (!canAdvanceOrder(target, currentRole) || (!outside && currentRole !== (imaging ? 'diagnostics' : 'laboratory')))) { notify('This step belongs to another role', 'warning'); return false }
+    if (!outside && denied(['results'], imaging ? 'report studies' : 'enter results')) return false
+    if (verify && !outside && !canVerifyReport(target.kind, currentRole, myLevel)) { notify('Someone qualified has to verify this', 'warning'); return false }
+    const actor = actorName(imaging ? 'Radiology' : 'Laboratory')
+    commit((previous) => {
+      const order = previous.orders.find((item) => item.id === orderId)
+      const patient = order && previous.patients.find((item) => item.id === order.patientId)
+      if (!order || !patient || order.status === 'completed') return null
+      const now = new Date().toISOString()
+      const comment = input.comment.trim()
+      const rows = labRows(imaging ? outside ? [] : imagingFormFor(order, previous.investigations, patient) : labFormFor(order, previous.investigations), input.values, patient)
+      const changed = JSON.stringify(rows) !== JSON.stringify(order.report?.rows) || comment !== order.report?.comment
+      const report: LabReport = {
+        values: input.values, rows, comment, ...(input.calledTo?.trim() ? { calledTo: input.calledTo.trim() } : {}),
+        // Checking someone else's result without changing it keeps their name on it.
+        by: order.report && !changed ? order.report.by : actor, at: order.report && !changed ? order.report.at : now,
+        ...(verify && !outside ? { verifiedBy: actor, verifiedAt: now } : {}),
+      }
+      // Clinicians read the impression first; the findings stay in the report.
+      const summary = imaging ? comment : labSummary(rows, comment)
+      const acquired = imaging && !outside ? order.acquired ?? { by: actor, at: now } : undefined
+      const specimen = order.specimen ?? (outside || imaging ? undefined : { id: `SP-${Math.floor(1000 + Math.random() * 9000)}`, type: specimenOf(order, previous.investigations), collectedBy: actor, collectedAt: now, received: true })
+      const step = outside ? 'result entered' : verify ? 'verified' : 'awaiting verification'
+      return {
+        next: {
+          ...previous,
+          orders: previous.orders.map((item) => item.id === orderId ? { ...item, stage: stagesFor(item).length - (verify ? 1 : 2), status: verify ? 'completed' as const : 'in-progress' as const, specimen, ...(acquired ? { acquired } : {}), result: summary, report } : item),
+          patients: withTimeline(previous.patients, patient.id, { type: 'result', title: `${order.title}: ${step}`, detail: `${summary}${report.calledTo ? ` ${imaging ? 'Urgent finding' : 'Critical result'} reported to ${report.calledTo}.` : ''}`, author: actor, department: order.department, orderId }),
+        },
+        actor, action: `${verify ? outside ? 'entered the outside result of' : 'reported and verified' : 'entered the result of'} ${order.title} for ${patient.name}`, department: order.department, patientId: patient.id,
+      }
+    })
+    notify(verify ? 'Result released to the record' : 'Saved. Waiting for verification')
+    return true
+  }, [actorName, commit, notify, denied, currentRole, myLevel])
 
   const setBedState = useCallback((bedId: string, bedState: BedState) => {
     const actor = actorName('Flow team')
@@ -1335,6 +1431,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
     const snapshot = stateRef.current
     const queueDept = snapshot.departments.find((item) => item.id === input.department) ?? snapshot.departments[0]
     const issuedNo = nextQueueNo(snapshot.patients, queueDept)
+    const invoiceId = nextNumber(snapshot.invoices.map((item) => item.id), 'INV', 24000)
     commit((previous) => {
       const fees = previous.settings.fees ?? DEFAULT_FEES
       const department = previous.departments.find((item) => item.id === input.department) ?? previous.departments[0]
@@ -1343,7 +1440,6 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       const tests = (input.tests ?? []).map((name) => { const item = previous.investigations.find((inv) => inv.name === name); return { name, price: item?.price ?? 0, kind: (item?.kind ?? 'Laboratory') as ClinicalOrder['kind'] } })
       const { lines, total } = visitCharges({ returning: Boolean(existing), type: input.type, department: department.id, tests }, fees)
       const cover = input.payment === 'Waived' ? 0 : payerCover(input.payer)
-      const invoiceId = nextNumber(previous.invoices.map((item) => item.id), 'INV', 24000)
       const covered = Math.round(total * cover * 100) / 100
       const patientShare = Math.round((total - covered) * 100) / 100
       const paidNow = input.payment === 'Paid' && patientShare > 0
@@ -1355,6 +1451,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
         discount: input.payment === 'Waived' ? total : 0, insuranceCovered: covered, insuranceProvider: cover > 0 ? `${input.payer}${input.payerRef ? ` · ${input.payerRef}` : ''}` : undefined,
         status: billing === 'Unpaid' || billing === 'Deferred' ? 'Pending' : 'Paid', ...(billing === 'Paid' || billing === 'Covered' || billing === 'Waived' ? { paidAt: now } : {}),
         payments: paidNow ? [{ at: now, by: actor, method: input.method ?? 'Cash', amount: patientShare }] : [],
+        ...(receipt ? { receipt } : {}),
       }
       const queueNo = issuedNo
       const visit: Visit = { id: makeId('V'), type: input.type, department: department.id, queueNo, checkedInAt: now, payer: input.payer, payerRef: input.payerRef, billing, invoiceId, receipt, waiverReason: input.waiverReason }
@@ -1383,7 +1480,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       }
     })
     notify(input.payment === 'Unpaid' ? 'Checked in — waiting at the cashier' : input.type === 'Investigation' ? 'Checked in — sent to lab / imaging' : 'Checked in — sent to triage')
-    return issuedNo
+    return { queueNo: issuedNo, invoiceId }
   }, [actorName, commit, notify])
 
   const settleAtReception = useCallback((patientId: string, method: 'Cash' | 'Card' | 'Mobile money') => {
@@ -1393,18 +1490,19 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       if (!patient) return null
       const now = new Date().toISOString()
       let invoices = previous.invoices
+      const receipt = `RC-${Date.now().toString().slice(-6)}`
       if (patient.visit?.invoiceId) invoices = invoices.map((inv) => {
         if (inv.id !== patient.visit!.invoiceId || inv.status === 'Paid') return inv
         const due = invoiceTotals(inv).patientPayable - (inv.payments ?? []).filter((pay) => pay.method !== 'Insurer').reduce((sum, pay) => sum + pay.amount, 0)
-        return { ...inv, status: 'Paid' as const, paidAt: now, payments: [...(inv.payments ?? []), ...(due > 0 ? [{ at: now, by: actor, method, amount: Math.round(due * 100) / 100 }] : [])] }
+        return { ...inv, status: 'Paid' as const, paidAt: now, receipt, payments: [...(inv.payments ?? []), ...(due > 0 ? [{ at: now, by: actor, method, amount: Math.round(due * 100) / 100 }] : [])] }
       })
       const owed = previous.orders.filter((order) => order.patientId === patientId && order.billing === 'Unpaid')
       if (owed.length) {
         const items = owed.map((order) => ({ id: makeId('b'), description: `${order.kind}: ${order.title}`, code: order.id, category: order.kind, quantity: 1, unitPrice: previous.investigations.find((item) => item.name === order.title.split(' — ')[0])?.price ?? (order.kind === 'Imaging' ? 40 : 8) }))
         const total = items.reduce((sum, item) => sum + item.unitPrice, 0)
-        invoices = [{ id: nextNumber(invoices.map((item) => item.id), 'INV', 24000), patientId, issuedAt: now, dueAt: now, items, tax: 0, discount: 0, insuranceCovered: 0, status: 'Paid', paidAt: now, payments: [{ at: now, by: actor, method, amount: total }] }, ...invoices]
+        invoices = [{ id: nextNumber(invoices.map((item) => item.id), 'INV', 24000), patientId, issuedAt: now, dueAt: now, items, tax: 0, discount: 0, insuranceCovered: 0, status: 'Paid', paidAt: now, receipt, payments: [{ at: now, by: actor, method, amount: total }] }, ...invoices]
       }
-      const visit = patient.visit ? { ...patient.visit, billing: 'Paid' as const, receipt: patient.visit.receipt ?? `RC-${Date.now().toString().slice(-6)}` } : undefined
+      const visit = patient.visit ? { ...patient.visit, billing: 'Paid' as const, receipt: patient.visit.receipt ?? receipt } : undefined
       const wasWaiting = patient.status === 'awaiting-payment'
       const next: Partial<Patient> = { visit }
       if (wasWaiting) {
@@ -1452,14 +1550,16 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
         const invoiceId = nextNumber(previous.invoices.map((item) => item.id), 'INV', 24000)
         const covered = Math.round(fees.admissionDeposit * cover * 100) / 100
         const billing: BillingState = visit.billing === 'Waived' ? 'Waived' : cover >= 1 ? 'Covered' : 'Unpaid'
-        const invoice: Invoice = { id: invoiceId, patientId, issuedAt: now, dueAt: now, items: [{ id: makeId('b'), description: 'Admission deposit', code: 'ADM', category: 'Room & nursing', quantity: 1, unitPrice: fees.admissionDeposit }], tax: 0, discount: billing === 'Waived' ? fees.admissionDeposit : 0, insuranceCovered: covered, insuranceProvider: cover > 0 ? visit.payer : undefined, status: billing === 'Unpaid' ? 'Pending' : 'Paid', payments: [] }
+        // The deposit is a new bill: it must not carry the receipt number of the consultation.
+        const receipt = billing === 'Covered' ? `RC-${Date.now().toString().slice(-6)}` : undefined
+        const invoice: Invoice = { id: invoiceId, patientId, issuedAt: now, dueAt: now, items: [{ id: makeId('b'), description: 'Admission deposit', code: 'ADM', category: 'Room & nursing', quantity: 1, unitPrice: fees.admissionDeposit }], tax: 0, discount: billing === 'Waived' ? fees.admissionDeposit : 0, insuranceCovered: covered, insuranceProvider: cover > 0 ? visit.payer : undefined, status: billing === 'Unpaid' ? 'Pending' : 'Paid', ...(receipt ? { receipt } : {}), payments: [] }
         const admitted = billing !== 'Unpaid'
         return {
           next: {
             ...previous, invoices: [invoice, ...previous.invoices],
             patients: withTimeline(previous.patients, patientId, { type: 'transfer', title: `Admission decided in ${unitName(visit.department)} OPD`, detail: `${outcome.note || 'Admitted for inpatient care.'} ${admitted ? 'Deposit covered — going to the ward.' : 'Patient to pay the admission deposit at reception, then go to the ward.'}`, author: actor, department: visit.department }, {
               status: admitted ? 'admitted' : 'awaiting-payment', encounterType: admitted ? 'inpatient' : patient.encounterType, location: admitted ? `${unitName(visit.department)} ward` : 'Reception · cashier', department: visit.department,
-              visit: { ...visit, type: 'Admission', billing, invoiceId, opd: 'Seen', outcome: 'Admitted' },
+              visit: { ...visit, type: 'Admission', billing, invoiceId, receipt, opd: 'Seen', outcome: 'Admitted' },
             }),
           },
           actor, action: `admitted ${patient.name} from ${unitName(visit.department)} OPD${admitted ? '' : ' (deposit due at reception)'}`, department: visit.department, patientId,
@@ -1595,7 +1695,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       return {
         next: {
           ...previous,
-          orders: previous.orders.map((item) => item.id === orderId ? { ...item, stage: 0, status: 'ordered' as const, specimen: undefined } : item),
+          orders: previous.orders.map((item) => item.id === orderId ? { ...item, stage: 0, status: 'ordered' as const, specimen: undefined, result: undefined, report: undefined } : item),
           patients: withTimeline(previous.patients, patient.id, { type: 'order', title: `${order.title}: sample rejected`, detail: `${reason}. A new sample is needed.`, author: actor, department: order.department, orderId }),
         },
         actor, action: `rejected the sample for ${order.title} (${reason}) for ${patient.name}`, department: order.department, patientId: patient.id,
@@ -1782,6 +1882,25 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
     if (needed && !isOn(stateRef.current.settings, needed.id)) return `${stateRef.current.settings.name} has not switched on ${needed.name}. The administrator can add it under Administration → Plan & modules.`
     return null
   }, [])
+
+  /** Logs a receipt sent to the patient's own WhatsApp or Telegram, and keeps the number or username for next time. */
+  const recordReceiptSent = useCallback((invoiceId: string, channel: 'WhatsApp' | 'Telegram', contact: { phone?: string; telegram?: string }) => {
+    if (denied(['register', 'billing'], 'send receipts')) return
+    const actor = actorName('Reception')
+    commit((previous) => {
+      const invoice = previous.invoices.find((item) => item.id === invoiceId)
+      if (!invoice) return null
+      const at = new Date().toISOString()
+      return {
+        next: {
+          ...previous,
+          invoices: previous.invoices.map((item) => item.id === invoiceId ? { ...item, sent: [...(item.sent ?? []), { at, by: actor, channel }] } : item),
+          patients: previous.patients.map((item) => item.id === invoice.patientId ? { ...item, ...(contact.phone ? { phone: contact.phone } : {}), ...(contact.telegram ? { telegram: contact.telegram } : {}) } : item),
+        },
+        actor, action: `sent ${invoice.status === 'Paid' ? 'the receipt' : 'invoice'} ${invoiceId} to the patient by ${channel}`, department: 'emergency', patientId: invoice.patientId,
+      }
+    })
+  }, [actorName, commit, denied])
 
   const updateSettings = useCallback((changes: Partial<FacilitySettings>) => {
     const actor = actorName('Administrator')
@@ -2323,12 +2442,12 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
     state: scopedState, currentRole, profile, grade: myGrade, level: myLevel, myRank, selectedPatientId, toasts, scoped, outsidePatients, breakGlass, linkDepartment, unlinkDepartment,
     login, logout, can, setSelectedPatientId: currentRole === 'administrator' || currentRole === 'provider' ? noPatientAccess : guardedSelect,
     addTriage, retriage, addReferral, updateReferral, addOrder, updateOrder, transferPatient, addNote, dischargePatient,
-    createPrescription, setPrescriptionStatus, collectPrescription, sendErx, setInvoiceStatus, scheduleAppointment, startTeleconsult, recordTeleConsent, finishTeleconsult, portalRegister, requestVideoVisit, cancelVideoVisit, updateIntake, rateVisit, setVisitPharmacy, claimOnDemand, sendVisitReminder, openThread, sendTestSms, patientMessage, replyThread, setAppointmentStatus, setStaffDuty, activateCode, standDownCode,
-    recordObservations, saveRound, reviewRound, addChartEntry, attachImages, removeImage, saveAssessment, rejectSpecimen, escalatePatient, advanceOrder, setBedState, addHandover, acknowledgeHandover, registerPatient, receptionCheckIn, settleAtReception, opdCall, opdFinish, completeTriage, sendPage, acknowledgePage,
+    createPrescription, setPrescriptionStatus, collectPrescription, sendErx, setInvoiceStatus, scheduleAppointment, startTeleconsult, recordTeleConsent, finishTeleconsult, portalRegister, requestVideoVisit, cancelVideoVisit, markRefundIssued, recordReceiptSent, updateIntake, rateVisit, setVisitPharmacy, claimOnDemand, sendVisitReminder, openThread, sendTestSms, patientMessage, replyThread, setAppointmentStatus, setStaffDuty, activateCode, standDownCode,
+    saveReport, recordObservations, saveRound, reviewRound, addChartEntry, attachImages, removeImage, saveAssessment, rejectSpecimen, escalatePatient, advanceOrder, setBedState, addHandover, acknowledgeHandover, registerPatient, receptionCheckIn, settleAtReception, opdCall, opdFinish, completeTriage, sendPage, acknowledgePage,
     advanceTheatreCase, toggleChecklist, saveAnaesthesia, logAnaesthesia, cosignNote, saveEvaluation, dischargeWithSummary, recordGrowth, recordPayment, generateInvoice, restock, createStaff, setStaffSuspended, setDepartmentServices, myStaffId,
     signInBlock, logSecurity, saveSecurity, setUnlock, updateSettings, setModules, savePricing, meAsStaff, addAssessment, acknowledgeAssessment, submitApplication, reviewApplication, payPlatformInvoice, confirmPlatformPayment, saveService, requestService, decideService, updateTenant, requestConnection, setConnectionStatus, saveNetworkFacility, referOut, updateExternalReferral, saveDepartment, removeDepartment, saveInvestigation, canEditCatalogue, removeInvestigation, saveProvider, removeProvider, requestAccess, approveStaff, assignPosition, removePosition, setStaffPermissions, saveFormularyItem, receiveStock, writeOffStock,
     resetDemo, notify, dismissToast,
-  }), [recordObservations, saveRound, reviewRound, addChartEntry, attachImages, removeImage, attachImages, removeImage, saveAssessment, rejectSpecimen, escalatePatient, advanceOrder, setBedState, addHandover, acknowledgeHandover, registerPatient, receptionCheckIn, settleAtReception, opdCall, opdFinish, completeTriage, sendPage, acknowledgePage, advanceTheatreCase, toggleChecklist, saveAnaesthesia, logAnaesthesia, cosignNote, saveEvaluation, dischargeWithSummary, recordGrowth, recordPayment, generateInvoice, restock, createStaff, setStaffSuspended, setDepartmentServices, myStaffId, signInBlock, logSecurity, saveSecurity, updateSettings, setModules, savePricing, meAsStaff, addAssessment, acknowledgeAssessment, submitApplication, reviewApplication, payPlatformInvoice, confirmPlatformPayment, saveService, requestService, decideService, updateTenant, requestConnection, setConnectionStatus, saveNetworkFacility, referOut, updateExternalReferral, saveDepartment, removeDepartment, saveInvestigation, canEditCatalogue, removeInvestigation, saveProvider, removeProvider, requestAccess, approveStaff, assignPosition, removePosition, setStaffPermissions, saveFormularyItem, receiveStock, writeOffStock, scopedState, scoped, outsidePatients, breakGlass, linkDepartment, unlinkDepartment, guardedSelect, currentRole, profile, myGrade, myLevel, myRank, selectedPatientId, toasts, login, logout, can, addTriage, retriage, addReferral, updateReferral, addOrder, updateOrder, transferPatient, addNote, dischargePatient, createPrescription, setPrescriptionStatus, collectPrescription, sendErx, collectPrescription, sendErx, setInvoiceStatus, scheduleAppointment, startTeleconsult, recordTeleConsent, finishTeleconsult, portalRegister, requestVideoVisit, cancelVideoVisit, updateIntake, rateVisit, setVisitPharmacy, claimOnDemand, sendVisitReminder, openThread, sendTestSms, patientMessage, replyThread, setAppointmentStatus, setStaffDuty, activateCode, standDownCode, resetDemo, notify, dismissToast])
+  }), [saveReport, recordObservations, saveRound, reviewRound, addChartEntry, attachImages, removeImage, attachImages, removeImage, saveAssessment, rejectSpecimen, escalatePatient, advanceOrder, setBedState, addHandover, acknowledgeHandover, registerPatient, receptionCheckIn, settleAtReception, opdCall, opdFinish, completeTriage, sendPage, acknowledgePage, advanceTheatreCase, toggleChecklist, saveAnaesthesia, logAnaesthesia, cosignNote, saveEvaluation, dischargeWithSummary, recordGrowth, recordPayment, generateInvoice, restock, createStaff, setStaffSuspended, setDepartmentServices, myStaffId, signInBlock, logSecurity, saveSecurity, updateSettings, setModules, savePricing, meAsStaff, addAssessment, acknowledgeAssessment, submitApplication, reviewApplication, payPlatformInvoice, confirmPlatformPayment, saveService, requestService, decideService, updateTenant, requestConnection, setConnectionStatus, saveNetworkFacility, referOut, updateExternalReferral, saveDepartment, removeDepartment, saveInvestigation, canEditCatalogue, removeInvestigation, saveProvider, removeProvider, requestAccess, approveStaff, assignPosition, removePosition, setStaffPermissions, saveFormularyItem, receiveStock, writeOffStock, scopedState, scoped, outsidePatients, breakGlass, linkDepartment, unlinkDepartment, guardedSelect, currentRole, profile, myGrade, myLevel, myRank, selectedPatientId, toasts, login, logout, can, addTriage, retriage, addReferral, updateReferral, addOrder, updateOrder, transferPatient, addNote, dischargePatient, createPrescription, setPrescriptionStatus, collectPrescription, sendErx, collectPrescription, sendErx, setInvoiceStatus, scheduleAppointment, startTeleconsult, recordTeleConsent, finishTeleconsult, portalRegister, requestVideoVisit, cancelVideoVisit, markRefundIssued, recordReceiptSent, updateIntake, rateVisit, setVisitPharmacy, claimOnDemand, sendVisitReminder, openThread, sendTestSms, patientMessage, replyThread, setAppointmentStatus, setStaffDuty, activateCode, standDownCode, resetDemo, notify, dismissToast])
 
   return <HospitalContext.Provider value={value}>{children}</HospitalContext.Provider>
 }

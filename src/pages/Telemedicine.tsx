@@ -1,15 +1,18 @@
 import { useEffect, useMemo, useState } from 'react'
 import { motion } from 'framer-motion'
-import { AlertTriangle, BellRing, CalendarPlus, Camera, ClipboardCheck, Copy, ExternalLink, Link2, MessageSquareText, MonitorPlay, Send, ShieldCheck, Star, Timer, Users, Video, Zap } from 'lucide-react'
+import { AlertTriangle, BellRing, CalendarPlus, Camera, Check, ClipboardCheck, Copy, ExternalLink, Link2, MessageSquareText, MonitorPlay, Send, ShieldCheck, Star, Timer, Users, Video, Zap } from 'lucide-react'
 import { Button, Chip, EmptyState, Metric, Modal, PageHeader, Panel, Tabs } from '../components/ui'
 import { inviteText, TeleRoom } from '../components/TeleRoom'
 import { watchWaitingRoom } from '../lib/telecall'
-import { averageRating, onDemandQueue, phqBand, selfHarmFlag, total } from '../lib/telehealth'
-import { formatCurrency, formatDateTime, relativeTime } from '../lib/format'
+import { averageRating, onDemandQueue, insurerPaid, patientPaid, phqBand, selfHarmFlag, total } from '../lib/telehealth'
+import { formatCurrency, formatMoney, formatDateTime, relativeTime } from '../lib/format'
 import { useHospital } from '../store/HospitalStore'
 import type { Appointment, MessageThread } from '../types'
 
-type View = 'queue' | 'today' | 'upcoming' | 'messages' | 'completed'
+const moneyOwed = ({ status, payment }: Appointment) => status === 'Cancelled' && Boolean((payment?.refundDueAt && !payment.refundedAt) || (payment?.repayDueAt && !payment.repaidAt))
+const owedSince = ({ payment }: Appointment) => payment?.refundDueAt ?? payment?.repayDueAt ?? ''
+
+type View = 'queue' | 'today' | 'upcoming' | 'messages' | 'completed' | 'refunds'
 const DAY = 86_400_000
 
 /** Patient-facing links (work with either router). */
@@ -20,7 +23,7 @@ export function portalLink() {
 
 /** Video consultations: on-demand queue, virtual waiting room, booked visits, secure messages and history. */
 export default function Telemedicine() {
-  const { state, profile, notify, claimOnDemand, sendVisitReminder, cancelVideoVisit } = useHospital()
+  const { state, profile, notify, can, claimOnDemand, sendVisitReminder, cancelVideoVisit, markRefundIssued } = useHospital()
   const [view, setView] = useState<View>('queue')
   const [room, setRoom] = useState<Appointment | null>(null)
   const [scheduling, setScheduling] = useState<{ patientId?: string; reason?: string } | null>(null)
@@ -70,7 +73,8 @@ export default function Telemedicine() {
           {!hidden(item) && item.intake?.photos.length ? <button type="button" className="chip-button" onClick={() => setPhoto(item.intake!.photos[0])}><Chip tone="neutral"><Camera size={11} /> {item.intake.photos.length} photo{item.intake.photos.length === 1 ? '' : 's'}</Chip></button> : null}
           {!hidden(item) && item.intake?.phq9 && <Chip tone={phq >= 15 ? 'danger' : phq >= 10 ? 'warning' : 'neutral'}>PHQ-9 {phq} · {phqBand(phq)}</Chip>}
           {!hidden(item) && selfHarmFlag(item.intake?.phq9) && <Chip tone="danger"><AlertTriangle size={11} /> Safety check today</Chip>}
-          {item.payment && <Chip tone={item.payment.refundedAt ? 'neutral' : 'success'}>{item.payment.refundedAt ? 'Refunded' : item.payment.payer === 'Insurance' || item.payment.payer === 'Corporate plan' ? `Claim · ${item.payment.insurer ?? item.payment.payer}` : `Paid ${formatCurrency(item.payment.amount)}`}</Chip>}
+          {item.payment && <Chip tone={item.payment.refundedAt ? 'neutral' : item.payment.refundDueAt || (item.payment.repayDueAt && !item.payment.repaidAt) ? 'warning' : 'success'}>{item.payment.refundedAt ? 'Refunded' : item.payment.refundDueAt ? `Refund due ${formatMoney(item.payment.amount, item.payment.currency)}` : item.payment.claimWithdrawnAt ? 'Claim withdrawn' : item.payment.repaidAt ? 'Insurer repaid' : item.payment.repayDueAt ? 'Insurer repayment due' : item.payment.payer === 'Insurance' || item.payment.payer === 'Corporate plan' ? `Claim · ${item.payment.insurer ?? item.payment.payer}` : `Paid ${formatMoney(item.payment.amount, item.payment.currency)}`}</Chip>}
+          {moneyOwed(item) && (can('billing') ? <Button size="sm" variant="secondary" icon={Check} onClick={() => markRefundIssued(item.id)}>{item.payment?.repayDueAt ? 'Mark insurer repaid' : 'Mark refund issued'}</Button> : <span className="record-hint">The billing office issues the {item.payment?.repayDueAt ? 'repayment' : 'refund'}</span>)}
           {item.reminders?.sent.length ? <Chip tone="neutral"><BellRing size={11} /> Reminded {relativeTime(item.reminders.sent[item.reminders.sent.length - 1].at)}</Chip> : null}
           {item.consentAt ? <Chip tone="success"><ShieldCheck size={11} /> Consent</Chip> : null}
           {here && <Chip tone="warning">{here} has joined</Chip>}
@@ -78,14 +82,14 @@ export default function Telemedicine() {
           {item.summary && <Chip tone="success">Summary shared</Chip>}
         </div>
         {item.rating?.comment && !hidden(item) && <p className="record-hint">“{item.rating.comment}”</p>}
-        {item.status !== 'Completed' && (
+        {item.status !== 'Completed' && item.status !== 'Cancelled' && (
           <footer>
             {item.onDemand && !item.clinician
               ? <Button size="sm" icon={MonitorPlay} onClick={() => pickUp(item)}>Pick up and start</Button>
               : <>
                 <Button size="sm" variant="secondary" icon={Copy} onClick={() => patient && copy(inviteText(item, state.settings.name, patient.name), 'Invitation')}>Invitation</Button>
                 {item.status === 'Scheduled' && !item.onDemand && <Button size="sm" variant="ghost" icon={BellRing} onClick={() => sendVisitReminder(item.id)}>Remind</Button>}
-                {item.status === 'Scheduled' && <Button size="sm" variant="ghost" onClick={() => cancelVideoVisit(item.id, 'Staff')}>{item.payment ? 'Cancel & refund' : 'Cancel'}</Button>}
+                {item.status === 'Scheduled' && <Button size="sm" variant="ghost" onClick={() => cancelVideoVisit(item.id, 'Staff')}>{!item.payment ? 'Cancel' : patientPaid(item.payment) ? 'Cancel & refund' : insurerPaid(state.invoices, item.payment.invoiceId) > 0 ? 'Cancel & repay insurer' : 'Cancel & withdraw claim'}</Button>}
                 <Button size="sm" icon={MonitorPlay} disabled={hidden(item)} onClick={() => setRoom(item)}>{item.status === 'In progress' ? 'Rejoin' : here ? 'Admit and start' : 'Start visit'}</Button>
               </>}
           </footer>
@@ -94,7 +98,9 @@ export default function Telemedicine() {
     )
   }
 
-  const list = view === 'queue' ? queue : view === 'today' ? today : view === 'upcoming' ? upcoming : completed
+  // Cancelled visits whose money is still owed back to the patient or the insurer.
+  const refunds = video.filter(moneyOwed).sort((a, b) => owedSince(a).localeCompare(owedSince(b)))
+  const list = view === 'queue' ? queue : view === 'today' ? today : view === 'upcoming' ? upcoming : view === 'refunds' ? refunds : completed
 
   return (
     <motion.div className="ops-page" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
@@ -112,10 +118,11 @@ export default function Telemedicine() {
         { value: 'upcoming', label: 'Upcoming', count: upcoming.length || undefined },
         { value: 'messages', label: 'Messages', count: openThreads.length || undefined },
         { value: 'completed', label: 'Completed' },
+        { value: 'refunds', label: 'Refunds due', count: refunds.length || undefined },
       ]} />
       {view === 'messages' ? <MessagesInbox onVideo={(thread) => setScheduling({ patientId: thread.patientId, reason: thread.subject })} /> : <>
         <div className="trainee-grid">{list.map(card)}</div>
-        {list.length === 0 && <Panel><EmptyState icon={view === 'queue' ? Users : Video} title={view === 'queue' ? 'No one in the on-demand queue' : view === 'completed' ? 'No completed video visits yet' : 'No video visits'} text={view === 'queue' ? 'Patients who choose “See a doctor now” on the patient portal wait here.' : view === 'completed' ? 'Completed visits appear here with their length, summary and rating.' : 'Schedule a video visit, or share the patient portal link so patients can book.'} /></Panel>}
+        {list.length === 0 && <Panel><EmptyState icon={view === 'queue' ? Users : Video} title={view === 'queue' ? 'No one in the on-demand queue' : view === 'refunds' ? 'No refunds due' : view === 'completed' ? 'No completed video visits yet' : 'No video visits'} text={view === 'queue' ? 'Patients who choose “See a doctor now” on the patient portal wait here.' : view === 'completed' ? 'Completed visits appear here with their length, summary and rating.' : view === 'refunds' ? 'Cancelled visits the patient paid for appear here until the billing office issues the refund.' : 'Schedule a video visit, or share the patient portal link so patients can book.'} /></Panel>}
       </>}
       {room && <TeleRoom appointment={room} onClose={() => setRoom(null)} />}
       {scheduling && <ScheduleVideo preset={scheduling} onClose={() => setScheduling(null)} />}

@@ -27,9 +27,34 @@ export function originAllowed(request: Request, allowed: string[]) {
 
 export async function readJson<T>(request: Request, maxBytes = 8_192): Promise<T> {
   const length = Number(request.headers.get('content-length') ?? 0)
-  if (length > maxBytes) throw new HttpError(413, 'Request too large', 'too_large')
-  const text = await request.text()
-  if (text.length > maxBytes) throw new HttpError(413, 'Request too large', 'too_large')
+  if (Number.isFinite(length) && length > maxBytes) throw new HttpError(413, 'Request too large', 'too_large')
+
+  const reader = request.body?.getReader()
+  const chunks: Uint8Array[] = []
+  let size = 0
+  if (reader) {
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        size += value.byteLength
+        if (size > maxBytes) {
+          try { await reader.cancel() } catch { /* the request is already being rejected */ }
+          throw new HttpError(413, 'Request too large', 'too_large')
+        }
+        chunks.push(value)
+      }
+    } catch (error) {
+      if (error instanceof HttpError) throw error
+      throw new HttpError(400, 'Could not read request body', 'invalid_body')
+    }
+  }
+
+  const body = new Uint8Array(size)
+  let offset = 0
+  for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.byteLength }
+  let text: string
+  try { text = new TextDecoder('utf-8', { fatal: true }).decode(body) } catch { throw new HttpError(400, 'Invalid JSON', 'invalid_json') }
   try { return JSON.parse(text) as T } catch { throw new HttpError(400, 'Invalid JSON', 'invalid_json') }
 }
 

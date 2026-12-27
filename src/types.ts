@@ -289,6 +289,8 @@ export interface Patient {
   escalation?: { at: string; by: string; score: number }
   insurance?: string
   phone?: string
+  /** Telegram username, for receipts sent by Telegram. */
+  telegram?: string
   email?: string
   weightKg?: number
   growth?: Array<{ at: string; ageYears: number; weightKg: number; heightCm: number; muacCm?: number; headCm?: number }>
@@ -352,7 +354,7 @@ export interface ClinicalOrder {
   kind: OrderKind
   /** Index into ORDER_STAGES[kind]; status is derived from it. */
   stage?: number
-  specimen?: { id: string; type: string; collectedBy: string; collectedAt: string }
+  specimen?: { id: string; type: string; collectedBy: string; collectedAt: string; /** Logged when the laboratory entered the result, without a separate collection record. */ received?: boolean }
   /** Set when the test or study is performed by an outside provider. */
   externalProviderId?: string
   department: DepartmentId
@@ -361,10 +363,28 @@ export interface ClinicalOrder {
   createdAt: string
   createdBy: string
   result?: string
+  /** The laboratory result or imaging report form. `result` keeps the same content as one line of text. */
+  report?: LabReport
   /** Outpatient orders must be paid at reception before the test is done. */
   billing?: BillingState
   /** Images attached by radiology (or outside films), newest last. Full-size copies live in IndexedDB. */
   images?: OrderImage[]
+  /** When the images were taken and by whom. */
+  acquired?: { by: string; at: string }
+}
+
+export interface LabReport {
+  /** What was typed, by form line. */
+  values: Record<string, string>
+  /** The lines as reported, with the range and flag that applied then. */
+  rows: Array<{ section: string; label: string; value: string; unit: string; range: string; flag: '' | 'low' | 'high' | 'critical low' | 'critical high' | 'abnormal' }>
+  comment: string
+  /** Who on the ward was told about a critical value. */
+  calledTo?: string
+  by: string
+  at: string
+  verifiedBy?: string
+  verifiedAt?: string
 }
 
 export interface OrderImage {
@@ -530,6 +550,14 @@ export interface Invoice {
   status: InvoiceStatus
   paidAt?: string
   payments?: Array<{ at: string; by: string; method: 'Cash' | 'Card' | 'Mobile money' | 'Bank transfer' | 'Insurer'; amount: number }>
+  /** Set when the money was taken in another currency than the facility's (online gateway). */
+  currency?: string
+  /** Receipt number of the payment that settled this invoice. */
+  receipt?: string
+  /** Money sent back after a cancelled visit. */
+  refund?: { at: string; amount: number; to: 'Patient' | 'Insurer' }
+  /** Receipts sent to the patient's own messaging app (the number itself is kept on the patient, not here). */
+  sent?: Array<{ at: string; by: string; channel: 'WhatsApp' | 'Telegram' }>
 }
 
 /* ---------- Telehealth ---------- */
@@ -594,7 +622,15 @@ export interface VisitPayment {
   invoiceId: string
   reference: string
   insurer?: string
+  /** Cancelled and owed back to the patient (set when the visit is cancelled). */
+  refundDueAt?: string
+  /** When staff confirmed the money went back. Until then the refund is only due. */
   refundedAt?: string
+  /** Cancelled in time on an insurer or employer claim: the claim was withdrawn, nothing is owed either way. */
+  claimWithdrawnAt?: string
+  /** Cancelled after the insurer or employer had already settled: the money is owed back to them. */
+  repayDueAt?: string
+  repaidAt?: string
   /** Paid through an online gateway (verified with the provider before booking). */
   provider?: string
   method?: string
@@ -685,6 +721,23 @@ export interface StaffMember {
 
 /* ---------- Administration ---------- */
 
+/** The facility's public channels, added to receipts so patients can follow them. */
+export interface SocialChannels {
+  telegramChannel?: string
+  telegramGroup?: string
+  /** Bot username; links carry a start code naming the source (receipt_whatsapp, queue_ticket…). */
+  telegramBot?: string
+  whatsappChannel?: string
+  whatsappNumber?: string
+  facebook?: string
+  instagram?: string
+  tiktok?: string
+  /** Add the follow links to receipts (on unless switched off). */
+  inReceipts?: boolean
+  /** Print a scan-to-follow code on the queue ticket. */
+  onTicket?: boolean
+}
+
 export interface FacilitySettings {
   name: string
   type: 'Hospital' | 'Clinic' | 'Health centre'
@@ -711,6 +764,7 @@ export interface FacilitySettings {
   fees?: ReceptionFees
   /** Consultation rooms per department OPD (default 3). */
   opdRooms?: Record<string, number>
+  social?: SocialChannels
 }
 
 export interface ReceptionFees {
