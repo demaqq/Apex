@@ -1,21 +1,23 @@
 import { useState } from 'react'
 import { Link2, Plus, X } from 'lucide-react'
-import { careLinks, type LinkReason } from '../lib/access'
+import { careLinks, withUnits, type LinkReason } from '../lib/access'
 import { departmentById } from '../data'
 import { useHospital } from '../store/HospitalStore'
 import type { DepartmentId, Patient } from '../types'
 import { Button, Chip, DepartmentIcon } from './ui'
 
-const REASON_TONE: Record<LinkReason, 'accent' | 'success' | 'warning' | 'neutral' | 'danger'> = { Assigned: 'accent', OPD: 'accent', Consultation: 'warning', Comorbidity: 'success', 'Shared care': 'neutral', 'Theatre list': 'warning', 'Emergency access': 'danger' }
+const REASON_TONE: Record<LinkReason, 'accent' | 'success' | 'warning' | 'neutral' | 'danger'> = { Assigned: 'accent', OPD: 'accent', Consultation: 'warning', Comorbidity: 'success', 'Shared care': 'neutral', 'Theatre list': 'warning', Appointment: 'accent', 'Emergency access': 'danger' }
 
 /** Which departments can see this patient, and why. */
 export function CareTeam({ patient }: { patient: Patient }) {
-  const { state, can, linkDepartment, unlinkDepartment } = useHospital()
+  const { state, profile, can, linkDepartment, unlinkDepartment } = useHospital()
   const [adding, setAdding] = useState(false)
   const [department, setDepartment] = useState<DepartmentId>('internal-medicine')
   const [reason, setReason] = useState<'Comorbidity' | 'Shared care'>('Comorbidity')
   const [note, setNote] = useState('')
-  const links = careLinks(patient, state.referrals, state.theatreCases)
+  // A confidential booking (mental health) is only listed for the department it was made with.
+  const own = withUnits(profile?.department, state.departments)
+  const links = careLinks(patient, state.referrals, state.theatreCases, state.appointments).filter((link) => !link.confidential || own.includes(link.department))
   const departments = [...new Set(links.map((link) => link.department))]
   const canEdit = can('clinical-notes') && patient.status !== 'discharged'
   const options = state.departments.filter((d) => d.active !== false && !departments.includes(d.id) && !['laboratory', 'radiology', 'pharmacy'].includes(d.id))
