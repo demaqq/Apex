@@ -59,7 +59,7 @@ const base = (process.env.BASE_URL || 'http://localhost:3000');
   // Care network map: every department has its own place and can be pressed
   for (const width of [1440, 390]) {
     await p.setViewportSize({ width, height: 900 }); await p.goto(base + '/network', { waitUntil: 'networkidle' });
-    const nodes = p.locator('.network-node'); const n = await nodes.count();
+    const nodes = p.locator('.network-node'); await nodes.first().waitFor(); const n = await nodes.count();
     for (let i = 0; i < n; i++) await nodes.nth(i).click({ timeout: 4000 });
     const overlaps = await nodes.evaluateAll((els) => { const r = els.map((e) => e.getBoundingClientRect()); let c = 0; r.forEach((a, i) => r.forEach((b, j) => { if (j > i && a.left < b.right - 2 && b.left < a.right - 2 && a.top < b.bottom - 2 && b.top < a.bottom - 2) c++ })); return c });
     assert(n >= 21 && overlaps === 0, `all ${n} departments can be pressed on the network map at ${width}px, none overlapping (${overlaps})`);

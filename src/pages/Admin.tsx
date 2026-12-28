@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
-import { AlertTriangle, Building2, Check, Hospital, KeyRound, LayoutGrid, Plus, Printer, RotateCcw, Save, Send, ShieldAlert, ShieldCheck, Trash2, UserCheck, UserPlus, X } from 'lucide-react'
+import { AlertTriangle, Check, Hospital, KeyRound, LayoutGrid, Plus, Printer, RotateCcw, Save, Send, ShieldAlert, ShieldCheck, Trash2, UserCheck, UserPlus, X } from 'lucide-react'
 import { formatDateTime } from '../lib/format'
 import { Button, Chip, DepartmentIcon, Modal, PageHeader, Panel, PersonCell, Tabs } from '../components/ui'
 import { departmentById, roleProfiles } from '../data'
@@ -16,7 +16,8 @@ import { SecurityCenter } from '../components/SecurityCenter'
 import { PlatformInvoices } from '../components/Onboarding'
 import { PROFESSIONS } from '../lib/teaching'
 import { followLinks } from '../lib/receiptShare'
-import { isOn, lockedOn, MODULE_GROUPS, moduleById, moduleForRole, MODULES, money, PACKAGES, withRequirements } from '../lib/modules'
+import { isOn, lockedOn, MODULE_GROUPS, moduleById, isClinical, moduleForRole, MODULES, money, PACKAGES, withRequirements } from '../lib/modules'
+import { DepartmentSwitches } from '../components/PlanBuilder'
 import { activePositions, dutyWarnings, POSITIONS, positionById, positionPrivileges, SENSITIVE } from '../lib/positions'
 import type { Grade, ModuleId, Profession, TeachingSettings, Department, DepartmentId, ExternalProvider, FacilitySettings, ReceptionFees, SocialChannels, InvestigationItem, Permission, PositionId, RoleId, StaffMember } from '../types'
 import { NOT_BY_VIDEO, offersVideo, specialtyOf, TELE_CATEGORIES } from '../lib/telehealth'
@@ -59,7 +60,7 @@ export default function Admin() {
         { value: 'providers', label: 'Network & connections', count: state.providers.filter((item) => item.active).length || undefined },
         { value: 'security', label: 'Security', count: state.securityEvents.filter((event) => ['sign-in-failed', 'locked-out', 'unlock-failed', 'step-up-failed'].includes(event.type) && Date.now() - new Date(event.at).getTime() < 86_400_000).length || undefined },
         { value: 'integrations', label: 'Payments & SMS', count: (state.smsLog ?? []).filter((item) => item.status === 'Failed' && Date.now() - Date.parse(item.at) < 86_400_000).length || undefined },
-        { value: 'modules', label: 'Plan & modules', count: state.platformInvoices.filter((item) => item.status === 'Issued').length || undefined },
+        { value: 'modules', label: 'Plan & modules', count: state.platformInvoices.filter((item) => !item.tenantId && item.status === 'Issued').length || undefined },
       ]} />
       {view === 'facility' && <><TeachingSetting /><FacilityTab /><SocialChannelsPanel /></>}
       {view === 'users' && <UsersTab />}
@@ -539,7 +540,8 @@ function ProviderModal({ provider, onClose, onSave }: { provider: ExternalProvid
 /* ---------------- Modules ---------------- */
 
 function ModulesTab() {
-  const { state, setModules } = useHospital()
+  const { state, setModules, setDepartmentActive } = useHospital()
+  const activeDepartments = state.departments.filter((item) => item.active !== false && isClinical(item.id)).length
   const off = state.settings.offModules ?? []
   const locks = lockedOn(state.settings)
   const [pkg, setPkg] = useState<string | null>(null)
@@ -575,7 +577,11 @@ function ModulesTab() {
               </div>
             </div>
           ))}
-          <p className="table-footnote"><Building2 size={13} /> Departments and units are added or deactivated under Departments; they count towards your price.</p>
+          <div className="module-group">
+            <span className="detail-heading">Departments ({activeDepartments} on)</span>
+            <DepartmentSwitches departments={state.departments} on={(id) => state.departments.find((item) => item.id === id)?.active !== false} onToggle={(id) => setDepartmentActive(id, state.departments.find((item) => item.id === id)?.active === false)} locked={(id) => { const n = state.patients.filter((patient) => patient.department === id && patient.status !== 'discharged').length; return n ? `${n} patient${n === 1 ? '' : 's'} here now` : undefined }} />
+          </div>
+          <p className="table-footnote">The first {state.pricing.includedDepartments} departments are included; each one after that counts towards your price. Choosing a package changes services only. Add new departments and units under Departments.</p>
         </Panel>
       </div>
       <div className="plan-bill"><BillSummary collapsed /><PlatformInvoices /></div>

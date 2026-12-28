@@ -1,7 +1,7 @@
 import { useState, type CSSProperties, type FormEvent } from 'react'
 import { motion } from 'framer-motion'
 import { ArrowRight, Check, Eye, EyeOff, LockKeyhole } from 'lucide-react'
-import { Navigate, useNavigate } from 'react-router-dom'
+import { Link, Navigate, useNavigate } from 'react-router-dom'
 import { Brand, Button, DepartmentIcon, Modal } from '../components/ui'
 import { roleProfiles } from '../data'
 import { ROLE_HOME, useHospital } from '../store/HospitalStore'
@@ -153,6 +153,7 @@ export default function Login() {
           <label className="remember-row"><input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} />Remember this device</label>
           <Button type="submit" size="lg" className="login-submit">Sign in as {profile.name}<ArrowRight size={18} /></Button>
           <p className="login-lede">New to {state.settings.name}? <button type="button" className="link-button" onClick={() => setRequesting(true)}>Request access</button> — an administrator approves it and sets your access.</p>
+          <p className="login-lede">Running a clinic or hospital? <Link to="/plans" className="link-button">Build your plan and see the price</Link></p>
         </form>
         {requesting && <RequestAccessModal onClose={() => setRequesting(false)} onSubmit={(input) => { requestAccess(input); setRequesting(false) }} />}
       </section>

@@ -12,7 +12,7 @@ import { PRINTOUT } from '../lib/diagnostics'
 import { makeJoinCode } from '../lib/telecall'
 import { appLink, loadIntegrations, sendTemplateSms, type SmsTemplate } from '../lib/integrations'
 import { cancellationOutcome, dueReminders, insurerPaid, IN_HOUSE, MESSAGE_SERVICE, paymentReference, pharmacyName, priceOf, reminderText, serviceFor, visitInvoice } from '../lib/telehealth'
-import { DEFAULT_PRICES, estimateBill, isOn, moduleForRole, MODULES } from '../lib/modules'
+import { DEFAULT_PRICES, DEPARTMENT_MODULE, estimateBill, expectedUsage, invoiceLines, isClinical, isOn, moduleForRole, MODULES, periodName, tenantBill, unbilledTenants, withRequirements, type Plan } from '../lib/modules'
 import { setReceptionGate } from '../lib/clinical'
 import { imagingFormFor } from '../lib/imagingForms'
 import { canVerifyReport, labFormFor, labRows, labSummary, specimenOf } from '../lib/labForms'
@@ -229,7 +229,14 @@ interface HospitalContextValue {
   updateSettings: (changes: Partial<FacilitySettings>) => void
   setModules: (offModules: ModuleId[], what: string) => void
   savePricing: (pricing: PriceList) => void
-  submitApplication: (offModules: ModuleId[]) => void
+  submitApplication: (offModules: ModuleId[], departments?: DepartmentId[]) => void
+  /** Public plans page: apply (or send a returned application again). Gives back the reference. */
+  applyForPlan: (input: PlanInput, reference?: string) => string | null
+  /** Public plans page: the applicant reports a payment using its reference. */
+  payAsApplicant: (reference: string, invoiceId: string, method: PaymentMethod, payment: string) => void
+  reviewTenant: (id: string, approve: boolean, note: string) => void
+  issueMonthlyInvoices: () => void
+  setDepartmentActive: (id: DepartmentId, active: boolean) => void
   meAsStaff: () => StaffMember | undefined
   addAssessment: (input: Omit<Assessment, 'id' | 'at' | 'assessor' | 'assessorLevel' | 'profession'>) => void
   acknowledgeAssessment: (id: string, comment: string) => void
@@ -239,7 +246,7 @@ interface HospitalContextValue {
   saveService: (service: HospitalService) => void
   requestService: (service: Pick<HospitalService, 'name' | 'category' | 'department' | 'price' | 'unit' | 'description'>) => void
   decideService: (id: string, approve: boolean, setupFee: number, monthlyFee: number, note: string) => void
-  updateTenant: (id: string, changes: Partial<Pick<Tenant, 'status' | 'offModules' | 'discount'>>, what: string) => void
+  updateTenant: (id: string, changes: Partial<Pick<Tenant, 'status' | 'offModules' | 'discount' | 'departments' | 'usage'>>, what: string) => void
   requestConnection: (facilityId: string, services: NetworkService[], note: string) => void
   setConnectionStatus: (id: string, status: ConnectionStatus | 'Removed') => void
   saveNetworkFacility: (facility: NetworkFacility) => void
@@ -285,6 +292,8 @@ export interface VideoVisitRequest {
 }
 
 /** A secure message as the patient sends it (before the thread exists). */
+export interface PlanInput { name: string; type: Tenant['type']; city: string; size: string; contactName: string; phone: string; email: string; message?: string; plan: Plan }
+
 export interface ThreadInput { patientId: string; department: DepartmentId; subject: string; text: string; photos: string[]; payer: VisitPayer; insurer?: string; confidential?: boolean; gateway?: Gateway }
 
 export interface Gateway { reference: string; provider: string; amount: number; method?: string; currency?: string }
@@ -295,6 +304,8 @@ const HospitalContext = createContext<HospitalContextValue | null>(null)
 const noPatientAccess = () => {}
 
 /** Keeps saved records and adds any seed records (by id) that the saved copy predates. */
+const thisMonth = () => new Date().toISOString().slice(0, 7)
+
 function mergeById<T extends { id: string }>(saved: unknown, seed: T[]): T[] {
   if (!Array.isArray(saved)) return seed
   const ids = new Set(saved.map((item: T) => item.id))
@@ -1920,10 +1931,10 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
   const nextInvoiceId = (previous: HospitalState) => `NC-${new Date().getFullYear()}-${String(Math.max(200, ...previous.platformInvoices.map((item) => Number(item.id.split('-').pop()) || 0)) + 1).padStart(4, '0')}`
 
   /** First sign-in: the administrator chooses the services the facility is made of and applies. */
-  const submitApplication = useCallback((offModules: ModuleId[]) => {
+  const submitApplication = useCallback((offModules: ModuleId[], departments?: DepartmentId[]) => {
     if (!can('manage')) return
     const actor = actorName('Administrator')
-    commit((previous) => ({ next: { ...previous, ...syncLive(previous, 'Pending approval', { offModules, applicationNote: undefined }), tenants: previous.tenants.map((item) => item.live ? { ...item, status: 'Pending approval' as SubscriptionStatus, offModules } : item) }, actor, action: `applied to run ${MODULES.length - offModules.length} modules`, department: 'emergency' }))
+    commit((previous) => ({ next: { ...previous, ...(departments ? { departments: previous.departments.map((item) => isClinical(item.id) ? { ...item, active: departments.includes(item.id) } : item) } : {}), ...syncLive(previous, 'Pending approval', { offModules, applicationNote: undefined }), tenants: previous.tenants.map((item) => item.live ? { ...item, status: 'Pending approval' as SubscriptionStatus, offModules } : item) }, actor, action: `applied to run ${MODULES.length - offModules.length} modules`, department: 'emergency' }))
     notify('Application sent to Northstar Cloud for approval')
   }, [actorName, can, commit, notify])
 
@@ -1933,7 +1944,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
     commit((previous) => {
       if (!approve) return { next: { ...previous, ...syncLive(previous, 'Setup', { applicationNote: note.trim() || 'Please review your selection.' }) }, actor: 'Northstar Cloud', action: `returned the application of ${previous.settings.name}`, department: 'emergency' }
       const bill = estimateBill(previous, previous.pricing)
-      const invoice: PlatformInvoice = { id: nextInvoiceId(previous), purpose: 'Subscription', description: 'Platform subscription — first month', amount: Math.round(bill.total * 100) / 100, vatRate: previous.pricing.vatRate, status: 'Issued', issuedAt: new Date().toISOString(), ...(note.trim() ? { note: note.trim() } : {}) }
+      const invoice: PlatformInvoice = { id: nextInvoiceId(previous), purpose: 'Subscription', description: 'Platform subscription — first month', period: thisMonth(), lines: invoiceLines(bill), amount: Math.round(bill.total * 100) / 100, vatRate: previous.pricing.vatRate, status: 'Issued', issuedAt: new Date().toISOString(), ...(note.trim() ? { note: note.trim() } : {}) }
       return { next: { ...previous, ...syncLive(previous, 'Awaiting payment', { applicationNote: undefined }), platformInvoices: [invoice, ...previous.platformInvoices] }, actor: 'Northstar Cloud', action: `approved ${previous.settings.name} and issued invoice ${invoice.id}`, department: 'emergency' }
     })
     notify(approve ? 'Approved — invoice issued' : 'Application returned to the client')
@@ -1945,7 +1956,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
     const actor = actorName('Administrator')
     commit((previous) => {
       const invoice = previous.platformInvoices.find((item) => item.id === id)
-      if (!invoice || invoice.status !== 'Issued') return null
+      if (!invoice || invoice.tenantId || invoice.status !== 'Issued') return null
       const paid = { ...invoice, status: 'Payment review' as const, method, reference: reference.trim(), paidAt: new Date().toISOString() }
       const subscription = invoice.purpose === 'Subscription' && previous.settings.subscription === 'Awaiting payment' ? syncLive(previous, 'Payment review') : {}
       const services = invoice.serviceId ? previous.services.map((item) => item.id === invoice.serviceId ? { ...item, status: 'Payment review' as const } : item) : previous.services
@@ -1962,12 +1973,98 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       if (!invoice) return null
       const now = new Date().toISOString()
       const platformInvoices = previous.platformInvoices.map((item) => item.id === id ? (received ? { ...item, status: 'Paid' as const, confirmedAt: now } : { ...item, status: 'Issued' as const, note: 'Payment not found — please check the reference and pay again.' }) : item)
+      if (invoice.tenantId) {
+        const tenants = previous.tenants.map((item) => item.id !== invoice.tenantId || !['Awaiting payment', 'Payment review'].includes(item.status) ? item : { ...item, status: received ? 'Active' as const : 'Awaiting payment' as const, ...(received ? { since: now } : {}) })
+        return { next: { ...previous, tenants, platformInvoices }, actor: 'Northstar Cloud', action: `${received ? 'confirmed' : 'rejected'} payment for ${id}`, department: 'emergency' }
+      }
       const subscription = invoice.purpose === 'Subscription' && previous.settings.subscription === 'Payment review' ? syncLive(previous, received ? 'Active' : 'Awaiting payment') : {}
       const services = invoice.serviceId ? previous.services.map((item) => item.id === invoice.serviceId ? (received ? { ...item, status: 'Live' as const, active: true, featured: true, launchedAt: now } : { ...item, status: 'Awaiting payment' as const }) : item) : previous.services
       return { next: { ...previous, ...subscription, services, platformInvoices }, actor: 'Northstar Cloud', action: `${received ? 'confirmed' : 'rejected'} payment for ${id}`, department: 'emergency' }
     })
     notify(received ? 'Payment confirmed' : 'Payment rejected')
   }, [can, commit, notify])
+
+  /** A new clinic or hospital applies from the public plans page. Nobody is signed in, so everything is checked and trimmed here. */
+  const applyForPlan = useCallback((input: PlanInput, reference?: string) => {
+    const current = stateRef.current
+    const existing = reference ? current.tenants.find((item) => item.application?.reference === reference) : undefined
+    if (reference && existing?.status !== 'Setup') return null
+    if (!existing && current.tenants.filter((item) => item.application && item.status === 'Pending approval').length >= 50) { notify('Too many applications are waiting. Please call Northstar Cloud.', 'warning'); return null }
+    const text = (value: string, max: number) => value.trim().slice(0, max)
+    const count = (value: number, max: number) => Math.min(max, Math.max(0, Math.round(Number(value) || 0)))
+    const plan = { ...input.plan, size: { users: count(input.plan.size.users, 20_000), beds: count(input.plan.size.beds, 5_000), visits: count(input.plan.size.visits, 500_000) } }
+    const code = existing?.application?.reference ?? `NC-${makeJoinCode()}${makeJoinCode().slice(0, 2)}`
+    const contactName = text(input.contactName, 80)
+    const message = text(input.message ?? '', 500)
+    const tenant: Tenant = {
+      id: existing?.id ?? `t-${code.toLowerCase()}`, name: text(input.name, 80), type: input.type, city: text(input.city, 60), status: 'Pending approval', since: new Date().toISOString(), contact: contactName,
+      offModules: plan.off, departments: plan.departments, discount: existing?.discount ?? 0, usage: expectedUsage(plan),
+      application: { reference: code, size: input.size, contactName, phone: text(input.phone, 30), email: text(input.email, 120), at: new Date().toISOString(), ...(message ? { message } : {}) },
+    }
+    commit((previous) => ({ next: { ...previous, tenants: existing ? previous.tenants.map((item) => item.id === existing.id ? tenant : item) : [...previous.tenants, tenant] }, actor: contactName, action: `applied for a plan for ${tenant.name}`, department: 'emergency' }))
+    return code
+  }, [commit, notify])
+
+  const payAsApplicant = useCallback((reference: string, invoiceId: string, method: PaymentMethod, payment: string) => {
+    commit((previous) => {
+      const tenant = previous.tenants.find((item) => item.application?.reference === reference)
+      const invoice = previous.platformInvoices.find((item) => item.id === invoiceId)
+      if (!tenant || !invoice || invoice.tenantId !== tenant.id || invoice.status !== 'Issued') return null
+      return {
+        next: {
+          ...previous,
+          tenants: previous.tenants.map((item) => item.id === tenant.id && item.status === 'Awaiting payment' ? { ...item, status: 'Payment review' as const } : item),
+          platformInvoices: previous.platformInvoices.map((item) => item.id === invoiceId ? { ...item, status: 'Payment review' as const, method, reference: payment.trim().slice(0, 60), paidAt: new Date().toISOString() } : item),
+        }, actor: tenant.contact, action: `paid platform invoice ${invoiceId} by ${method}`, department: 'emergency',
+      }
+    })
+  }, [commit])
+
+  /** Super admin decides on an application from the plans page: approve and invoice the first month, or send it back. */
+  const reviewTenant = useCallback((id: string, approve: boolean, note: string) => {
+    if (!can('pricing')) return
+    commit((previous) => {
+      const tenant = previous.tenants.find((item) => item.id === id)
+      if (!tenant?.application || tenant.status !== 'Pending approval') return null
+      const decided = (status: SubscriptionStatus, text?: string) => previous.tenants.map((item) => item.id === id ? { ...item, status, application: { ...item.application!, note: text } } : item)
+      if (!approve) return { next: { ...previous, tenants: decided('Setup', note.trim() || 'Please review your selection.') }, actor: 'Northstar Cloud', action: `returned the application of ${tenant.name}`, department: 'emergency' }
+      const bill = tenantBill(tenant, previous, previous.pricing)
+      const invoice: PlatformInvoice = { id: nextInvoiceId(previous), tenantId: id, purpose: 'Subscription', description: 'Platform subscription — first month', period: thisMonth(), lines: invoiceLines(bill), amount: Math.round(bill.total * 100) / 100, vatRate: previous.pricing.vatRate, status: 'Issued', issuedAt: new Date().toISOString(), ...(note.trim() ? { note: note.trim() } : {}) }
+      return { next: { ...previous, tenants: decided('Awaiting payment', note.trim() || undefined), platformInvoices: [invoice, ...previous.platformInvoices] }, actor: 'Northstar Cloud', action: `approved ${tenant.name} and issued invoice ${invoice.id}`, department: 'emergency' }
+    })
+    notify(approve ? 'Approved — invoice issued' : 'Application returned to the client')
+  }, [can, commit, notify])
+
+  /** Super admin bills every active client for this month, from what each has switched on and used. A client is never billed twice for a month. */
+  const issueMonthlyInvoices = useCallback(() => {
+    if (!can('pricing')) return
+    const period = thisMonth()
+    const waiting = unbilledTenants(stateRef.current, period).length
+    if (!waiting) { notify('Every active client already has an invoice for this month', 'info'); return }
+    commit((previous) => {
+      let next = previous
+      unbilledTenants(previous, period).forEach((tenant) => {
+        const bill = tenantBill({ ...tenant, status: 'Active' }, previous, previous.pricing)
+        const invoice: PlatformInvoice = { id: nextInvoiceId(next), ...(tenant.live ? {} : { tenantId: tenant.id }), purpose: 'Subscription', description: `Platform subscription — ${periodName(period)}`, period, lines: invoiceLines(bill), amount: Math.round(bill.total * 100) / 100, vatRate: previous.pricing.vatRate, status: 'Issued', issuedAt: new Date().toISOString() }
+        next = { ...next, platformInvoices: [invoice, ...next.platformInvoices] }
+      })
+      return next === previous ? null : { next, actor: 'Northstar Cloud', action: `issued the ${periodName(period)} invoices`, department: 'emergency' }
+    })
+    notify(`${waiting} invoice${waiting === 1 ? '' : 's'} issued for ${periodName(period)}`)
+  }, [can, commit, notify])
+
+  /** Administrator switches a department on or off (it counts towards the plan). Records are kept. */
+  const setDepartmentActive = useCallback((id: DepartmentId, active: boolean) => {
+    if (!can('manage')) { notify('Only the administrator can change the plan', 'warning'); return }
+    const actor = actorName('Administrator')
+    const name = stateRef.current.departments.find((item) => item.id === id)?.name
+    if (!active && stateRef.current.patients.some((patient) => patient.department === id && patient.status !== 'discharged')) { notify(`${name} still has patients`, 'warning'); return }
+    commit((previous) => {
+      const offModules = active && DEPARTMENT_MODULE[id] ? withRequirements(previous.settings.offModules ?? [], DEPARTMENT_MODULE[id]) : previous.settings.offModules ?? []
+      return { next: { ...previous, departments: previous.departments.map((item) => item.id === id ? { ...item, active } : item), settings: { ...previous.settings, offModules }, tenants: previous.tenants.map((item) => item.live ? { ...item, offModules } : item) }, actor, action: `switched ${active ? 'on' : 'off'} the ${name} department`, department: id }
+    })
+    notify(`${name} switched ${active ? 'on' : 'off'}`)
+  }, [actorName, can, commit, notify])
 
   /** Administrator edits the price or availability of a live service. */
   const saveService = useCallback((service: HospitalService) => {
@@ -2080,7 +2177,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
   }, [currentRole, state.settings.security?.sessionHours, logSecurity, logout, notify])
 
   /** Super admin: change a client's status, modules or discount. This facility's settings follow its own record. */
-  const updateTenant = useCallback((id: string, changes: Partial<Pick<Tenant, 'status' | 'offModules' | 'discount'>>, what: string) => {
+  const updateTenant = useCallback((id: string, changes: Partial<Pick<Tenant, 'status' | 'offModules' | 'discount' | 'departments' | 'usage'>>, what: string) => {
     if (!can('pricing')) { notify('Only the super admin manages clients', 'warning'); return }
     commit((previous) => {
       const tenant = previous.tenants.find((item) => item.id === id)
@@ -2447,9 +2544,9 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
     createPrescription, setPrescriptionStatus, collectPrescription, sendErx, setInvoiceStatus, scheduleAppointment, startTeleconsult, recordTeleConsent, finishTeleconsult, portalRegister, requestVideoVisit, cancelVideoVisit, markRefundIssued, recordReceiptSent, updateIntake, rateVisit, setVisitPharmacy, claimOnDemand, sendVisitReminder, openThread, sendTestSms, patientMessage, replyThread, setAppointmentStatus, setStaffDuty, activateCode, standDownCode,
     saveReport, recordObservations, saveRound, reviewRound, addChartEntry, attachImages, removeImage, saveAssessment, rejectSpecimen, escalatePatient, advanceOrder, setBedState, addHandover, acknowledgeHandover, registerPatient, receptionCheckIn, settleAtReception, opdCall, opdFinish, completeTriage, sendPage, acknowledgePage,
     advanceTheatreCase, toggleChecklist, saveAnaesthesia, logAnaesthesia, cosignNote, saveEvaluation, dischargeWithSummary, recordGrowth, recordPayment, generateInvoice, restock, createStaff, setStaffSuspended, setDepartmentServices, myStaffId,
-    signInBlock, logSecurity, saveSecurity, setUnlock, updateSettings, setModules, savePricing, meAsStaff, addAssessment, acknowledgeAssessment, submitApplication, reviewApplication, payPlatformInvoice, confirmPlatformPayment, saveService, requestService, decideService, updateTenant, requestConnection, setConnectionStatus, saveNetworkFacility, referOut, updateExternalReferral, saveDepartment, removeDepartment, saveInvestigation, canEditCatalogue, removeInvestigation, saveProvider, removeProvider, requestAccess, approveStaff, assignPosition, removePosition, setStaffPermissions, saveFormularyItem, receiveStock, writeOffStock,
+    signInBlock, logSecurity, saveSecurity, setUnlock, updateSettings, setModules, savePricing, meAsStaff, addAssessment, acknowledgeAssessment, submitApplication, applyForPlan, payAsApplicant, reviewTenant, issueMonthlyInvoices, setDepartmentActive, reviewApplication, payPlatformInvoice, confirmPlatformPayment, saveService, requestService, decideService, updateTenant, requestConnection, setConnectionStatus, saveNetworkFacility, referOut, updateExternalReferral, saveDepartment, removeDepartment, saveInvestigation, canEditCatalogue, removeInvestigation, saveProvider, removeProvider, requestAccess, approveStaff, assignPosition, removePosition, setStaffPermissions, saveFormularyItem, receiveStock, writeOffStock,
     resetDemo, notify, dismissToast,
-  }), [saveReport, recordObservations, saveRound, reviewRound, addChartEntry, attachImages, removeImage, attachImages, removeImage, saveAssessment, rejectSpecimen, escalatePatient, advanceOrder, setBedState, addHandover, acknowledgeHandover, registerPatient, receptionCheckIn, settleAtReception, opdCall, opdFinish, completeTriage, sendPage, acknowledgePage, advanceTheatreCase, toggleChecklist, saveAnaesthesia, logAnaesthesia, cosignNote, saveEvaluation, dischargeWithSummary, recordGrowth, recordPayment, generateInvoice, restock, createStaff, setStaffSuspended, setDepartmentServices, myStaffId, signInBlock, logSecurity, saveSecurity, updateSettings, setModules, savePricing, meAsStaff, addAssessment, acknowledgeAssessment, submitApplication, reviewApplication, payPlatformInvoice, confirmPlatformPayment, saveService, requestService, decideService, updateTenant, requestConnection, setConnectionStatus, saveNetworkFacility, referOut, updateExternalReferral, saveDepartment, removeDepartment, saveInvestigation, canEditCatalogue, removeInvestigation, saveProvider, removeProvider, requestAccess, approveStaff, assignPosition, removePosition, setStaffPermissions, saveFormularyItem, receiveStock, writeOffStock, scopedState, scoped, outsidePatients, breakGlass, linkDepartment, unlinkDepartment, guardedSelect, currentRole, profile, myGrade, myLevel, myRank, selectedPatientId, toasts, login, logout, can, addTriage, retriage, addReferral, updateReferral, addOrder, updateOrder, transferPatient, addNote, dischargePatient, createPrescription, setPrescriptionStatus, collectPrescription, sendErx, collectPrescription, sendErx, setInvoiceStatus, scheduleAppointment, startTeleconsult, recordTeleConsent, finishTeleconsult, portalRegister, requestVideoVisit, cancelVideoVisit, markRefundIssued, recordReceiptSent, updateIntake, rateVisit, setVisitPharmacy, claimOnDemand, sendVisitReminder, openThread, sendTestSms, patientMessage, replyThread, setAppointmentStatus, setStaffDuty, activateCode, standDownCode, resetDemo, notify, dismissToast])
+  }), [saveReport, recordObservations, saveRound, reviewRound, addChartEntry, attachImages, removeImage, attachImages, removeImage, saveAssessment, rejectSpecimen, escalatePatient, advanceOrder, setBedState, addHandover, acknowledgeHandover, registerPatient, receptionCheckIn, settleAtReception, opdCall, opdFinish, completeTriage, sendPage, acknowledgePage, advanceTheatreCase, toggleChecklist, saveAnaesthesia, logAnaesthesia, cosignNote, saveEvaluation, dischargeWithSummary, recordGrowth, recordPayment, generateInvoice, restock, createStaff, setStaffSuspended, setDepartmentServices, myStaffId, signInBlock, logSecurity, saveSecurity, updateSettings, setModules, savePricing, meAsStaff, addAssessment, acknowledgeAssessment, submitApplication, applyForPlan, payAsApplicant, reviewTenant, issueMonthlyInvoices, setDepartmentActive, reviewApplication, payPlatformInvoice, confirmPlatformPayment, saveService, requestService, decideService, updateTenant, requestConnection, setConnectionStatus, saveNetworkFacility, referOut, updateExternalReferral, saveDepartment, removeDepartment, saveInvestigation, canEditCatalogue, removeInvestigation, saveProvider, removeProvider, requestAccess, approveStaff, assignPosition, removePosition, setStaffPermissions, saveFormularyItem, receiveStock, writeOffStock, scopedState, scoped, outsidePatients, breakGlass, linkDepartment, unlinkDepartment, guardedSelect, currentRole, profile, myGrade, myLevel, myRank, selectedPatientId, toasts, login, logout, can, addTriage, retriage, addReferral, updateReferral, addOrder, updateOrder, transferPatient, addNote, dischargePatient, createPrescription, setPrescriptionStatus, collectPrescription, sendErx, collectPrescription, sendErx, setInvoiceStatus, scheduleAppointment, startTeleconsult, recordTeleConsent, finishTeleconsult, portalRegister, requestVideoVisit, cancelVideoVisit, markRefundIssued, recordReceiptSent, updateIntake, rateVisit, setVisitPharmacy, claimOnDemand, sendVisitReminder, openThread, sendTestSms, patientMessage, replyThread, setAppointmentStatus, setStaffDuty, activateCode, standDownCode, resetDemo, notify, dismissToast])
 
   return <HospitalContext.Provider value={value}>{children}</HospitalContext.Provider>
 }
