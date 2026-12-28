@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { positionById, positionPrivileges } from '../lib/positions'
-import { BREAK_GLASS_HOURS, canSeePatient, SCOPED_ROLES } from '../lib/access'
+import { BREAK_GLASS_HOURS, canSeePatient, SCOPED_ROLES, withUnits } from '../lib/access'
 import { DEFAULT_FEES, nextQueueNo, orderBilling, payerCover, VISIT_LABEL, visitCharges } from '../lib/reception'
 import { DEFAULT_GRADE, gradeById, gradeLabel, rankOf } from '../lib/grades'
 import { canAssess, levelOf, professionOf, ROLE_LEVELS } from '../lib/teaching'
@@ -1002,7 +1002,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
         ...previous,
         appointments: [...previous.appointments, appointment],
         invoices: [{ ...visitInvoice(invoiceId, patient.id, serviceId, name, price, input.payer, input.insurer, now), ...(input.gateway?.currency ? { currency: input.gateway.currency } : {}) }, ...previous.invoices],
-        patients: withTimeline(previous.patients, patient.id, { type: 'note', title: input.onDemand ? 'Joined the on-demand video queue' : 'Video visit booked', detail: confidential ? 'Confidential mental-health session booked on the patient portal.' : `${input.service}${input.onDemand ? ' · next available clinician' : ` with ${input.clinician} on ${new Date(input.startsAt!).toLocaleString()}`}. Reason: ${input.reason.trim()}. Paid by ${input.payer.toLowerCase()} (${reference}).`, author: PORTAL, department: input.department }),
+        patients: withTimeline(previous.patients, patient.id, { type: 'note', title: input.onDemand ? 'Joined the on-demand video queue' : 'Video visit booked', detail: confidential ? 'Confidential session booked on the patient portal.' : `${input.service}${input.onDemand ? ' · next available clinician' : ` with ${input.clinician} on ${new Date(input.startsAt!).toLocaleString()}`}. Reason: ${input.reason.trim()}. Paid by ${input.payer.toLowerCase()} (${reference}).`, author: PORTAL, department: input.department }),
       },
       actor: PORTAL, action: `${input.onDemand ? 'joined the video queue' : 'booked a video visit'} for ${patient.name} (${id})${input.gateway ? `, paid ${input.gateway.amount.toFixed(2)} via ${input.gateway.provider} (${input.gateway.reference}, verified)` : ''}`, department: input.department, patientId: patient.id,
     }))
@@ -2371,27 +2371,29 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
   const visibleIds = useMemo(() => {
     if (!scoped) return null
     const viewer = { role: currentRole, department: viewerDepartment, name: viewerName, canTriage, grants: state.accessGrants ?? [], departments: state.departments }
-    return new Set(state.patients.filter((patient) => canSeePatient(patient, viewer, state.referrals, state.theatreCases)).map((patient) => patient.id))
-  }, [scoped, currentRole, viewerDepartment, viewerName, canTriage, state.patients, state.referrals, state.theatreCases, state.accessGrants, state.departments])
+    return new Set(state.patients.filter((patient) => canSeePatient(patient, viewer, state.referrals, state.theatreCases, state.appointments)).map((patient) => patient.id))
+  }, [scoped, currentRole, viewerDepartment, viewerName, canTriage, state.patients, state.referrals, state.theatreCases, state.appointments, state.accessGrants, state.departments])
 
   /** What the screens see: for department-scoped clinicians, only their patients and the records attached to them. */
   const scopedState = useMemo<HospitalState>(() => {
     if (!visibleIds) return state
     const seen = (id?: string) => !id || visibleIds.has(id)
+    const own = withUnits(viewerDepartment, state.departments)
     return {
       ...state,
       patients: state.patients.filter((patient) => visibleIds.has(patient.id)),
       orders: state.orders.filter((item) => seen(item.patientId)),
       referrals: state.referrals.filter((item) => seen(item.patientId)),
       prescriptions: state.prescriptions.filter((item) => seen(item.patientId)),
-      appointments: state.appointments.filter((item) => seen(item.patientId)),
+      // Another department's confidential visit is not shown to this team at all; the timeline says only that one took place.
+      appointments: state.appointments.filter((item) => seen(item.patientId) && (!item.confidential || own.includes(item.department) || item.clinician === viewerName)),
       invoices: state.invoices.filter((item) => seen(item.patientId)),
       handovers: state.handovers.filter((item) => seen(item.patientId)),
       cosignNotes: state.cosignNotes.filter((item) => seen(item.patientId)),
       theatreCases: state.theatreCases.filter((item) => seen(item.patientId)),
       activities: state.activities.filter((item) => seen(item.patientId)),
     }
-  }, [state, visibleIds])
+  }, [state, visibleIds, viewerDepartment, viewerName])
 
   const outsidePatients = useMemo(() => visibleIds ? state.patients.filter((patient) => !visibleIds.has(patient.id) && patient.status !== 'discharged').map((patient) => ({ id: patient.id, name: patient.name, mrn: patient.mrn, age: patient.age, department: patient.department, location: patient.location })) : [], [state.patients, visibleIds])
 

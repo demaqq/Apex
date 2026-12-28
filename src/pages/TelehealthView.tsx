@@ -3,6 +3,7 @@ import { motion } from 'framer-motion'
 import { AlertTriangle, Ban, CalendarCheck, CalendarClock, CalendarPlus, Check, Download, ExternalLink, FilePenLine, Play, Send, Video } from 'lucide-react'
 import { Button, Chip, DepartmentIcon, EmptyState, FilterSelect, Metric, Modal, PageHeader, Panel, PersonCell, SearchField, StatusBadge, Tabs } from '../components/ui'
 import { departmentById } from '../data'
+import { visitReason } from '../lib/access'
 import { downloadCsv, formatDateTime, formatTime, relativeTime, today } from '../lib/format'
 import { matches, useNow, usePatients } from '../lib/hooks'
 import { useHospital } from '../store/HospitalStore'
@@ -31,12 +32,12 @@ export default function TelehealthView() {
   const todayCount = sorted.filter((apt) => apt.status !== 'Cancelled' && new Date(apt.startsAt).getTime() >= startOfDay.getTime() && new Date(apt.startsAt).getTime() < endOfDay).length
   const filtered = sorted.filter((apt) => {
     const patient = patients.get(apt.patientId)
-    return (status === 'all' || apt.status === status) && matches(query, apt.id, patient?.name, patient?.mrn, apt.clinician, apt.reason)
+    return (status === 'all' || apt.status === status) && matches(query, apt.id, patient?.name, patient?.mrn, apt.clinician, visitReason(apt, profile?.name))
   })
 
   const exportSchedule = () => downloadCsv(`visits-${today()}.csv`, [
     ['Visit', 'Patient', 'MRN', 'Clinician', 'Department', 'Starts', 'Minutes', 'Mode', 'Status', 'Reason'],
-    ...sorted.map((apt) => [apt.id, patients.get(apt.patientId)?.name, patients.get(apt.patientId)?.mrn, apt.clinician, departmentById(state.departments, apt.department).name, apt.startsAt, apt.durationMinutes, apt.mode, apt.status, apt.reason]),
+    ...sorted.map((apt) => [apt.id, patients.get(apt.patientId)?.name, patients.get(apt.patientId)?.mrn, apt.clinician, departmentById(state.departments, apt.department).name, apt.startsAt, apt.durationMinutes, apt.mode, apt.status, visitReason(apt, profile?.name)]),
   ])
 
   const actionsFor = (apt: Appointment) => <>
@@ -56,7 +57,7 @@ export default function TelehealthView() {
           {apt.status === 'In progress' ? <span className="live-badge"><span className="live-dot" />Live</span> : <span className="mode-label">{apt.mode === 'Video' ? <Video size={13} /> : <CalendarCheck size={13} />}{apt.mode}</span>}
         </header>
         {patient && <PersonCell name={patient.name} detail={patient.mrn} onClick={() => setSelectedPatientId(patient.id)} />}
-        <p className="work-card-reason">{apt.reason}</p>
+        <p className="work-card-reason">{visitReason(apt, profile?.name)}</p>
         <footer><small><DepartmentIcon id={apt.department} size={13} />{apt.clinician} · {department.shortName}</small><div>{actionsFor(apt)}</div></footer>
       </article>
     )

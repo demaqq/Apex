@@ -39,6 +39,33 @@ const base = (process.env.BASE_URL || 'http://localhost:3000');
   assert(list.includes('Evelyn Parker'), 'cardiology sees an ED patient referred to it');
   assert(!list.includes('Daniel Kim'), 'cardiology does not see unrelated ED patients');
 
+  // A booked visit connects the department to the patient; a confidential one stays with that department
+  await as('Maya Chen', 'Psychiatry & Mental Health');
+  list = await names();
+  assert(list.includes('Rhea Kapoor'), 'psychiatry sees the patient booked with it');
+  assert(!list.includes('Daniel Kim'), 'psychiatry does not see unrelated patients');
+  await p.locator('.records-panel tr', { hasText: 'Rhea Kapoor' }).click(); await p.getByRole('tab', { name: 'Overview' }).click();
+  await p.locator('.care-team').waitFor();
+  assert(await p.locator('.care-team li', { hasText: 'Psychiatry' }).count() === 1, 'psychiatry sees its own booking in the care team');
+  await p.goto(base + '/telehealth', { waitUntil: 'networkidle' }); await p.locator('.work-card', { hasText: 'Rhea Kapoor' }).waitFor();
+  assert(await p.getByText('Confidential visit').count() === 1 && !(await p.locator('main').innerText()).includes('Low mood'), 'the reason is hidden from colleagues who do not hold the visit');
+  await as('Maya Chen', 'Obstetrics & Gynaecology');
+  await names(); await p.locator('.records-panel tr', { hasText: 'Rhea Kapoor' }).click(); await p.getByRole('tab', { name: 'Overview' }).click();
+  await p.locator('.care-team').waitFor();
+  assert(await p.locator('.care-team li', { hasText: 'Psychiatry' }).count() === 0, 'maternity is not told about the confidential booking');
+  await p.goto(base + '/telehealth', { waitUntil: 'networkidle' }); await p.waitForTimeout(500);
+  assert(!/Low mood|Psychiatry/.test(await p.locator('main').innerText()), 'maternity does not see the confidential visit');
+
+  // Care network map: every department has its own place and can be pressed
+  for (const width of [1440, 390]) {
+    await p.setViewportSize({ width, height: 900 }); await p.goto(base + '/network', { waitUntil: 'networkidle' });
+    const nodes = p.locator('.network-node'); const n = await nodes.count();
+    for (let i = 0; i < n; i++) await nodes.nth(i).click({ timeout: 4000 });
+    const overlaps = await nodes.evaluateAll((els) => { const r = els.map((e) => e.getBoundingClientRect()); let c = 0; r.forEach((a, i) => r.forEach((b, j) => { if (j > i && a.left < b.right - 2 && b.left < a.right - 2 && a.top < b.bottom - 2 && b.top < a.bottom - 2) c++ })); return c });
+    assert(n >= 21 && overlaps === 0, `all ${n} departments can be pressed on the network map at ${width}px, none overlapping (${overlaps})`);
+  }
+  await p.setViewportSize({ width: 1440, height: 900 });
+
   await as('Maya Chen', 'Internal Medicine');
   list = await names();
   assert(list.includes('George Mensah'), 'medicine sees its ward patient');
