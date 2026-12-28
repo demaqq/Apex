@@ -17,7 +17,7 @@ export interface CheckoutInput {
 }
 
 export interface CheckoutResult { checkoutUrl: string; reference: string; amount: number; currency: string; provider: string }
-export interface VerifyResult { status: 'paid' | 'pending' | 'failed'; reference: string; amount: number; currency: string; provider: string; method?: string; serviceId?: string }
+export interface VerifyResult { status: 'paid' | 'pending' | 'failed'; reference: string; amount: number; currency: string; provider: string; method?: string; serviceId?: string; priceOk?: boolean }
 
 const CHAPA = 'https://api.chapa.co/v1'
 const STRIPE = 'https://api.stripe.com/v1'
@@ -66,7 +66,8 @@ export async function sandboxComplete(request: Request) {
   const reference = form.get('ref') ?? ''
   const entry = sandbox.get(reference)
   if (!entry) return new Response('Unknown payment', { status: 404 })
-  entry.status = form.get('action') === 'pay' ? 'paid' : 'failed'
+  // A finished payment stays finished (a second form post cannot turn a paid payment into a failed one, or back).
+  if (entry.status === 'pending') entry.status = form.get('action') === 'pay' ? 'paid' : 'failed'
   return new Response(null, { status: 303, headers: { location: withParams(entry.returnUrl, { paid: reference, ...(entry.status === 'failed' ? { cancelled: '1' } : {}) }) } })
 }
 
@@ -131,7 +132,19 @@ export async function createCheckout(cfg: ServerConfig, input: CheckoutInput, ap
 
 /* ---------- Verify with the provider ---------- */
 
+/**
+ * For a paid result, priceOk says whether the provider's amount and currency cover the server's own price for the
+ * service the checkout was started for. The browser must not book on a paid result whose priceOk is false.
+ */
 export async function verifyPayment(cfg: ServerConfig, reference: string, session?: string): Promise<VerifyResult> {
+  const result = await providerStatus(cfg, reference, session)
+  if (result.status !== 'paid') return result
+  const listed = result.serviceId ? cfg.prices[result.serviceId] : undefined
+  const priceOk = Boolean(listed && listed.price > 0 && result.currency.toUpperCase() === cfg.currency && result.amount + 0.005 >= listed.price)
+  return { ...result, priceOk }
+}
+
+async function providerStatus(cfg: ServerConfig, reference: string, session?: string): Promise<VerifyResult> {
   if (!/^NS-[A-Z0-9]+-[A-F0-9]{16}$/.test(reference)) throw new HttpError(400, 'Invalid payment reference', 'invalid_reference')
   if (!cfg.payment) throw new HttpError(503, 'Online payment is not set up', 'payments_off')
 

@@ -56,7 +56,8 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export interface Checkout { checkoutUrl: string; reference: string; amount: number; currency: string; provider: string }
-export interface Verified { status: 'paid' | 'pending' | 'failed'; reference: string; amount: number; currency: string; provider: string; method?: string; serviceId?: string }
+/** priceOk: the server's own check that the paid amount and currency cover its price for the service (paid results only). */
+export interface Verified { status: 'paid' | 'pending' | 'failed'; reference: string; amount: number; currency: string; provider: string; method?: string; serviceId?: string; priceOk?: boolean }
 
 export const startCheckout = (serviceId: string, customer: { name: string; phone?: string; email?: string }, returnPath = '/care') =>
   call<Checkout>('/api/payments/checkout', { method: 'POST', body: JSON.stringify({ serviceId, customer, returnUrl: appLink(returnPath) }) })
