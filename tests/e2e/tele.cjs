@@ -19,6 +19,10 @@ const base = process.env.BASE_URL || 'http://localhost:3000';
   const dlg = doc.getByRole('dialog');
   await dlg.locator('label:has-text("Patient") select').selectOption({ label: 'Evelyn Parker · NS-008421' });
   await dlg.locator('label:has-text("Reason") input').fill('Chest pain follow-up and results');
+  // The form suggests the next full hour, which falls on tomorrow after 23:00 and moves the visit out of
+  // "Waiting room · today". Book it for now so the test does not depend on the time of day it runs.
+  const now = await doc.evaluate(() => { const d = new Date(); d.setSeconds(0, 0); return new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16) });
+  await dlg.locator('label:has-text("Date and time") input').fill(now);
   await dlg.getByRole('button', { name: 'Schedule' }).click(); await doc.waitForTimeout(400);
   await doc.getByRole('tab', { name: /Waiting room/ }).click();
   const card = doc.locator('.tele-card', { hasText: 'Chest pain follow-up' });

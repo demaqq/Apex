@@ -8,6 +8,14 @@ interface State {
   error: Error | null
 }
 
+/** The app's start page. The hosted demo uses hash routes under its own path, where "/" would leave the app. */
+const homeUrl = () => {
+  const { pathname } = window.location
+  const inPortal = /(^|\/|#\/)(care|join)(\/|$)/.test(window.location.hash || pathname)
+  if (import.meta.env.VITE_HASH_ROUTER) return `${pathname}#${inPortal ? '/care' : '/'}`
+  return inPortal ? '/care' : '/'
+}
+
 /** Catches runtime and lazy-chunk errors so the app shows a recovery screen instead of a blank page. */
 export class ErrorBoundary extends Component<Props, State> {
   state: State = { error: null }
@@ -30,7 +38,7 @@ export class ErrorBoundary extends Component<Props, State> {
           <p>{chunkError ? 'A newer version of this page is available. Reload to continue.' : 'An unexpected error occurred while rendering this view. Your saved data is intact.'}</p>
           <div style={{ display: 'flex', gap: 12, justifyContent: 'center', marginTop: 16 }}>
             <button type="button" className="btn btn-primary" onClick={() => window.location.reload()}>Reload page</button>
-            <button type="button" className="btn btn-secondary" onClick={() => { this.setState({ error: null }); window.location.assign('/') }}>Go home</button>
+            <button type="button" className="btn btn-secondary" onClick={() => { this.setState({ error: null }); window.location.assign(homeUrl()) }}>Go home</button>
           </div>
         </div>
       </main>

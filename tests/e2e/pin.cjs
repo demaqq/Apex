@@ -30,8 +30,11 @@ const base = (process.env.BASE_URL || 'http://localhost:3000');
   if (shots) await setup.screenshot({ path: 'pin-setup.png' });
   await setup.getByRole('button', { name: 'Save' }).click(); await p.waitForTimeout(800);
   assert(await setup.count() === 0 && await p.locator('.unlock-banner').count() === 0, 'PIN saved; reminder gone');
+  // Saved data is AES-GCM encrypted (enc:v1:<base64>). Random base64 can contain the digits "4826" by
+  // chance, so a plain substring check fails now and then. Without encryption, no saved value may be the PIN.
   const raw = await p.evaluate(() => localStorage.getItem('northstar-careos-data-v5') || '');
-  assert(!raw.includes('4826'), 'PIN never stored in readable form');
+  const holdsPin = (value) => typeof value === 'string' ? value.trim() === '4826' : value && typeof value === 'object' ? Object.values(value).some(holdsPin) : false;
+  assert(raw.startsWith('enc:v1:') || (raw && !holdsPin(JSON.parse(raw))), 'PIN never stored in readable form');
 
   // Not before 30 minutes
   await p.clock.fastForward('29:00'); await p.waitForTimeout(300);
