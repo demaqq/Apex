@@ -427,6 +427,23 @@ const triageAllergies = (recorded: string[], entered: string[]) => {
   return all.length ? all : ['No known allergies']
 }
 
+/** A medical record number no other patient has (two patients sharing one is a wrong-patient risk). */
+const newMrn = (patients: Patient[]) => {
+  const used = new Set(patients.map((item) => item.mrn))
+  let mrn = ''
+  do { mrn = `NS-${String(Math.floor(100000 + Math.random() * 899999))}` } while (used.has(mrn))
+  return mrn
+}
+/** A specimen label no other order carries, so one tube cannot be matched to another patient's result. */
+const newSpecimenId = (orders: ClinicalOrder[]) => {
+  const used = new Set(orders.flatMap((item) => item.specimen ? [item.specimen.id] : []))
+  for (let tries = 0; tries < 50; tries++) {
+    const id = `SP-${Math.floor(1000 + Math.random() * 9000)}`
+    if (!used.has(id)) return id
+  }
+  return `SP-${Date.now().toString(36).toUpperCase()}`
+}
+
 const makeId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
 const nextNumber = (ids: string[], prefix: string, start: number) =>
   `${prefix}-${Math.max(start, ...ids.map((id) => Number(id.replace(`${prefix}-`, '')) || 0)) + 1}`
@@ -591,7 +608,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
     const actor = actorName('Triage team')
     const patient: Patient = {
       id: patientId,
-      mrn: `NS-${String(Math.floor(100000 + Math.random() * 899999))}`,
+      mrn: newMrn(stateRef.current.patients),
       name: input.name.trim(),
       age: input.age,
       sex: input.sex,
@@ -982,9 +999,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
 
   const portalRegister = useCallback((input: { name: string; age: number; sex: Patient['sex']; phone: string; email?: string }) => {
     const id = makeId('p')
-    const used = new Set(stateRef.current.patients.map((item) => item.mrn))
-    let mrn = ''
-    do { mrn = `NS-${String(Math.floor(100000 + Math.random() * 899999))}` } while (used.has(mrn))
+    const mrn = newMrn(stateRef.current.patients)
     const now = new Date().toISOString()
     const patient: Patient = {
       id, mrn, name: input.name.trim(), age: input.age, sex: input.sex, pronouns: input.sex === 'Female' ? 'she/her' : input.sex === 'Male' ? 'he/him' : 'they/them',
@@ -1321,7 +1336,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       const stages = stagesFor(order)
       const next = Math.min(toStage ?? orderStage(order) + 1, stages.length - 1)
       const status = statusForStage(order, next)
-      const specimen = order.kind === 'Laboratory' && !order.externalProviderId && next === 1 ? { id: `SP-${Math.floor(1000 + Math.random() * 9000)}`, type: specimenOf(order, previous.investigations), collectedBy: actor, collectedAt: new Date().toISOString() } : order.specimen
+      const specimen = order.kind === 'Laboratory' && !order.externalProviderId && next === 1 ? { id: newSpecimenId(previous.orders), type: specimenOf(order, previous.investigations), collectedBy: actor, collectedAt: new Date().toISOString() } : order.specimen
       return {
         next: {
           ...previous,
@@ -1360,7 +1375,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       // Clinicians read the impression first; the findings stay in the report.
       const summary = imaging ? comment : labSummary(rows, comment)
       const acquired = imaging && !outside ? order.acquired ?? { by: actor, at: now } : undefined
-      const specimen = order.specimen ?? (outside || imaging ? undefined : { id: `SP-${Math.floor(1000 + Math.random() * 9000)}`, type: specimenOf(order, previous.investigations), collectedBy: actor, collectedAt: now, received: true })
+      const specimen = order.specimen ?? (outside || imaging ? undefined : { id: newSpecimenId(previous.orders), type: specimenOf(order, previous.investigations), collectedBy: actor, collectedAt: now, received: true })
       const step = outside ? 'result entered' : verify ? 'verified' : 'awaiting verification'
       return {
         next: {
@@ -1413,7 +1428,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
     const now = new Date().toISOString()
     const patientId = makeId('p')
     const patient: Patient = {
-      id: patientId, mrn: `NS-${String(Math.floor(100000 + Math.random() * 899999))}`, name: input.name.trim(), age: input.age, sex: input.sex,
+      id: patientId, mrn: newMrn(stateRef.current.patients), name: input.name.trim(), age: input.age, sex: input.sex,
       pronouns: input.sex === 'Female' ? 'she/her' : input.sex === 'Male' ? 'he/him' : 'they/them', complaint: input.complaint.trim(), history: 'Awaiting triage assessment.',
       allergies: ['Not yet recorded'], arrival: now, esi: 3, riskFactors: [], resources: 0, vitals: { hr: 0, rr: 0, spo2: 0, bpSys: 0, bpDia: 0, temp: 0, gcs: 15, pain: 0 },
       department: input.age < 12 ? 'pediatrics' : 'emergency', location: 'Front desk · waiting area', status: 'awaiting-triage', encounterType: 'outpatient', assignedTo: 'Unassigned',
@@ -1482,7 +1497,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       const status: Patient['status'] = !cleared ? 'awaiting-payment' : investigationOnly ? 'waiting' : 'awaiting-triage'
       const location = !cleared ? 'Reception · cashier' : investigationOnly ? 'Diagnostics waiting area' : 'Triage waiting area'
       const base: Patient = existing ?? {
-        id: patientId, mrn: `NS-${String(Math.floor(100000 + Math.random() * 899999))}`, name: (input.name ?? '').trim(), age: input.age ?? 0, sex: input.sex ?? 'Female',
+        id: patientId, mrn: newMrn(previous.patients), name: (input.name ?? '').trim(), age: input.age ?? 0, sex: input.sex ?? 'Female',
         pronouns: input.sex === 'Female' ? 'she/her' : input.sex === 'Male' ? 'he/him' : 'they/them', complaint: input.complaint.trim(), history: 'Awaiting triage assessment.',
         allergies: ['Not yet recorded'], arrival: now, esi: 3, riskFactors: [], resources: 0, vitals: { hr: 0, rr: 0, spo2: 0, bpSys: 0, bpDia: 0, temp: 0, gcs: 15, pain: 0 },
         department: department.id, location, status, encounterType: 'outpatient', assignedTo: 'Unassigned', timeline: [],
