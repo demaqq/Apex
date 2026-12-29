@@ -22,6 +22,7 @@ export default function Departments() {
   const selected = departmentById(state.departments, selectedId)
 
   const departments = useMemo(() => nested(state.departments).filter((department) => {
+    if (department.active === false) return false
     if (filter === 'inpatient' && ['radiology', 'laboratory', 'pharmacy'].includes(department.id)) return false
     if (filter === 'diagnostic' && !['radiology', 'laboratory', 'pharmacy'].includes(department.id)) return false
     if (filter === 'pressure' && department.occupied / department.capacity < 0.85) return false
@@ -32,20 +33,21 @@ export default function Departments() {
   const patients = state.patients.filter((patient) => patient.department === selected.id && patient.status !== 'discharged')
   const incoming = state.referrals.filter((referral) => referral.to === selected.id && ['pending', 'accepted'].includes(referral.status))
   const outgoing = state.referrals.filter((referral) => referral.from === selected.id && ['pending', 'accepted'].includes(referral.status))
-  const totalCapacity = state.departments.reduce((sum, department) => sum + department.capacity, 0)
-  const totalOccupied = state.departments.reduce((sum, department) => sum + department.occupied, 0)
+  const open = state.departments.filter((department) => department.active !== false)
+  const totalCapacity = open.reduce((sum, department) => sum + department.capacity, 0)
+  const totalOccupied = open.reduce((sum, department) => sum + department.occupied, 0)
   const occupancy = Math.round(selected.occupied / selected.capacity * 100)
   const available = selected.capacity - selected.occupied
 
   const selectDepartment = (department: Department) => { setSelectedId(department.id); setParams({ unit: department.id }) }
-  const exportCapacity = () => downloadCsv('northstar-live-capacity.csv', [['Department', 'Zone', 'Clinical lead', 'On call', 'Capacity', 'Occupied', 'Available', 'Occupancy', 'Average wait'], ...state.departments.map((department) => [department.name, department.zone, department.lead, department.onCall, department.capacity, department.occupied, department.capacity - department.occupied, `${Math.round(department.occupied / department.capacity * 100)}%`, `${department.averageWait} min`])])
+  const exportCapacity = () => downloadCsv('northstar-live-capacity.csv', [['Department', 'Zone', 'Clinical lead', 'On call', 'Capacity', 'Occupied', 'Available', 'Occupancy', 'Average wait'], ...open.map((department) => [department.name, department.zone, department.lead, department.onCall, department.capacity, department.occupied, department.capacity - department.occupied, `${Math.round(department.occupied / department.capacity * 100)}%`, `${department.averageWait} min`])])
 
   return <motion.div className="departments-page" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
     <PageHeader eyebrow="HOSPITAL FLOW · LIVE UNIT CAPACITY" title="Departments & beds" description="See pressure, people and patient movement across every connected service." actions={<Button variant="secondary" icon={Download} onClick={exportCapacity}>Export capacity</Button>} />
     <div className="metrics-grid">
-      <Metric label="Total staffed capacity" value={totalCapacity} detail={`Across ${state.departments.length} hospital services`} icon={Hospital} tone="blue" />
+      <Metric label="Total staffed capacity" value={totalCapacity} detail={`Across ${open.length} hospital services`} icon={Hospital} tone="blue" />
       <Metric label="Spaces available" value={totalCapacity - totalOccupied} detail={`${Math.round(totalOccupied / totalCapacity * 100)}% hospital occupancy`} icon={BedDouble} tone="teal" />
-      <Metric label="Units at pressure" value={state.departments.filter((department) => department.occupied / department.capacity >= 0.85).length} detail="At or above 85% occupied" icon={Activity} tone="coral" />
+      <Metric label="Units at pressure" value={open.filter((department) => department.occupied / department.capacity >= 0.85).length} detail="At or above 85% occupied" icon={Activity} tone="coral" />
       <Metric label="Open unit referrals" value={state.referrals.filter((referral) => ['pending', 'accepted'].includes(referral.status)).length} detail="Cross-department care decisions" icon={Network} tone="amber" />
     </div>
 

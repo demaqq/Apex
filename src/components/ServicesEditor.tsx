@@ -1,3 +1,4 @@
+import { CLOUD } from '../lib/cloud'
 import { useState } from 'react'
 import { Plus, Sparkles, Tags } from 'lucide-react'
 import { Button, Chip, Panel } from './ui'
@@ -57,7 +58,8 @@ export function ServicesEditor() {
       </div>
     </Panel>
 
-    <Panel title="Add a new service" action={<Plus size={17} className="muted-icon" />}>
+    {/* Asking for a new service does not reach the super admin through the shared database yet. */}
+    {!CLOUD && <Panel title="Add a new service" action={<Plus size={17} className="muted-icon" />}>
       <div className="panel-pad">
         <p className="table-footnote admin-note">For something you don’t offer yet — a new clinic, procedure or programme. Northstar Cloud confirms it and sends an invoice for any set-up fee; once paid it goes live and is featured.</p>
         <div className="form-grid form-grid-3">
@@ -81,6 +83,6 @@ export function ServicesEditor() {
           ))}
         </div>}
       </div>
-    </Panel>
+    </Panel>}
   </>
 }

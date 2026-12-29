@@ -3000,3 +3000,12 @@
 .breadcrumb span, .breadcrumb-link { min-width: 0; overflow: hidden; text-overflow: ellipsis; flex-shrink: 1; }
 .breadcrumb i { flex-shrink: 0; }
 @media (min-width: 1221px) and (max-width: 1500px) { .global-search { width: 215px; } }
+
+/* Narrow phones (360 px): the toolbar tightens so the account button stays on screen. */
+@media (max-width: 400px) {
+  .topbar { padding: 0 8px; }
+  .topbar-right, .topbar-tools { gap: 2px; }
+  .topbar .icon-button { width: 30px; }
+  .topbar .code-button { padding: 0 9px; }
+  .topbar .mobile-menu { margin-right: 4px; }
+}

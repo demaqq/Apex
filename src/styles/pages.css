@@ -599,3 +599,15 @@
 .token .follow-qr small { font-size: 11px; letter-spacing: 0; text-transform: none; color: var(--muted); }
 .token .follow-qr span { font-size: 12px; }
 .panel .social-preview { margin: 12px 18px 4px; }
+
+/* Shared system: sign-in codes, loading and the save status in the footer */
+.cloud-splash { display: grid; place-items: center; align-content: center; gap: 12px; min-height: 100vh; padding: 24px; background: var(--canvas); color: var(--text); text-align: center; }
+.cloud-splash p { margin: 0; color: var(--muted); }
+.cloud-splash > div { display: flex; gap: 8px; }
+.signin-code { display: grid; gap: 6px; justify-items: center; padding: 8px 0 14px; text-align: center; }
+.signin-code > span { color: var(--muted); font-size: 13px; }
+.signin-code > b { font-size: 13px; overflow-wrap: anywhere; }
+.signin-code > strong { padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; font-size: 19px; letter-spacing: .04em; user-select: all; }
+.app-footer .sync-offline { color: var(--danger); font-weight: 600; }
+.app-footer .sync-offline .live-dot { background: var(--danger); }
+.app-footer .sync-saving .live-dot { background: var(--amber); }

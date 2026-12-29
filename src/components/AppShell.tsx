@@ -3,6 +3,7 @@ import { KeyRound, Activity, ArrowLeftRight, Bell, Check, ChevronDown, CircleHel
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { Navigate, NavLink, Outlet, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { departmentById, roleProfiles } from '../data'
+import { CLOUD } from '../lib/cloud'
 import { stagesFor, orderStage } from '../lib/clinical'
 import { patientCsv, relativeTime } from '../lib/format'
 import { beep, useAmbientPref, useNow, useSoundPref, useTheme } from '../lib/hooks'
@@ -22,7 +23,7 @@ import { Avatar, Brand, Button, Modal } from './ui'
 type Hit = { key: string; label: string; detail?: string; run: () => void }
 
 export default function AppShell() {
-  const { state, currentRole, profile, myStaffId, selectedPatientId, can, login, signInBlock, logout, setSelectedPatientId, resetDemo, notify, toasts, dismissToast, activateCode, standDownCode, acknowledgePage } = useHospital()
+  const { state, currentRole, profile, myStaffId, selectedPatientId, can, login, signInBlock, logout, setSelectedPatientId, resetDemo, notify, toasts, dismissToast, activateCode, standDownCode, acknowledgePage, meAsStaff, syncStatus } = useHospital()
   const navigate = useNavigate()
   const location = useLocation()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -267,7 +268,7 @@ export default function AppShell() {
             </div>
             <div className="popover-anchor">
               <button className="profile-button" aria-label="Account menu" aria-expanded={profileOpen} onClick={() => { setProfileOpen((value) => !value); setNotificationsOpen(false) }}><span className="profile-avatar" style={{ background: `color-mix(in srgb, ${profile.accent} 82%, #000)` }}>{profile.initials}</span><span><b>{profile.name}</b><small>{profile.shortTitle}</small></span><ChevronDown size={14} /></button>
-              <AnimatePresence>{profileOpen && <motion.div className="popover profile-popover" initial={{ opacity: 0, y: -6, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: -5 }}><div className="profile-popover-head"><span className="profile-avatar large" style={{ background: `color-mix(in srgb, ${profile.accent} 82%, #000)` }}>{profile.initials}</span><div><b>{profile.name}</b><span className="mono">{profile.employeeId}</span><small>{profile.title}</small>{activePositions(state.staff.find((member) => member.roleId === currentRole)).map((p) => <em key={p.id} className="profile-position">{positionById(p.id)?.title}{p.until ? ` · until ${p.until}` : ''}</em>)}</div></div><div className="profile-menu"><button onClick={() => setRoleSwitchOpen((value) => !value)} aria-expanded={roleSwitchOpen}><ArrowLeftRight size={17} />Switch workspace<ChevronDown size={14} className={`switch-chevron ${roleSwitchOpen ? 'open' : ''}`} /></button>{roleSwitchOpen && <div className="role-switcher-list" role="menu">{(Object.values(roleProfiles)).map((item) => <button key={item.id} type="button" role="menuitem" className={item.id === role ? 'active' : ''} onClick={() => quickSwitchRole(item.id)}><i className="role-dot" style={{ background: item.accent }} /><span><b>{item.shortTitle}</b><small>{item.name}</small></span>{item.id === role && <Check size={14} />}</button>)}</div>}{can('records-export') && <button onClick={exportCensus}><Download size={17} />Export patient census</button>}<button onClick={() => { openUnlockSetup(); setProfileOpen(false) }}><KeyRound size={17} />Quick unlock (PIN)</button><button onClick={() => { setResetOpen(true); setProfileOpen(false) }}><RefreshCcw size={17} />Restore demo data</button><button onClick={switchRole}><LogOut size={17} />Sign out</button></div><div className="profile-security"><ShieldCheck size={14} />Role-based access active</div></motion.div>}</AnimatePresence>
+              <AnimatePresence>{profileOpen && <motion.div className="popover profile-popover" initial={{ opacity: 0, y: -6, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: -5 }}><div className="profile-popover-head"><span className="profile-avatar large" style={{ background: `color-mix(in srgb, ${profile.accent} 82%, #000)` }}>{profile.initials}</span><div><b>{profile.name}</b><span className="mono">{profile.employeeId}</span><small>{profile.title}</small>{activePositions(meAsStaff()).map((p) => <em key={p.id} className="profile-position">{positionById(p.id)?.title}{p.until ? ` · until ${p.until}` : ''}</em>)}</div></div><div className="profile-menu">{!CLOUD && <button onClick={() => setRoleSwitchOpen((value) => !value)} aria-expanded={roleSwitchOpen}><ArrowLeftRight size={17} />Switch workspace<ChevronDown size={14} className={`switch-chevron ${roleSwitchOpen ? 'open' : ''}`} /></button>}{roleSwitchOpen && <div className="role-switcher-list" role="menu">{(Object.values(roleProfiles)).map((item) => <button key={item.id} type="button" role="menuitem" className={item.id === role ? 'active' : ''} onClick={() => quickSwitchRole(item.id)}><i className="role-dot" style={{ background: item.accent }} /><span><b>{item.shortTitle}</b><small>{item.name}</small></span>{item.id === role && <Check size={14} />}</button>)}</div>}{can('records-export') && <button onClick={exportCensus}><Download size={17} />Export patient census</button>}{!isProvider && <button onClick={() => { openUnlockSetup(); setProfileOpen(false) }}><KeyRound size={17} />Quick unlock (PIN)</button>}{!CLOUD && <button onClick={() => { setResetOpen(true); setProfileOpen(false) }}><RefreshCcw size={17} />Restore demo data</button>}<button onClick={switchRole}><LogOut size={17} />Sign out</button></div><div className="profile-security"><ShieldCheck size={14} />Role-based access active</div></motion.div>}</AnimatePresence>
             </div>
           </div>
         </div>
@@ -291,7 +292,7 @@ export default function AppShell() {
           ? <div className="panel not-found"><div className="empty-state"><span><ShieldCheck size={21} /></span><h3>{!moduleEnabled(location.pathname, disabled) ? 'This module is switched off' : 'Not available in your workspace'}</h3><p>{!moduleEnabled(location.pathname, disabled) ? 'An administrator has switched this module off for your facility.' : isAdmin ? 'Administrators manage the facility and do not have access to patient records.' : 'Your role does not include this area. Ask an administrator if you need access.'}</p><Button onClick={() => navigate('/')}>Go to my home screen</Button></div></div>
           : <Suspense fallback={<div className="page-loading" role="status" aria-label="Loading page" />}>{settingUp ? <Onboarding /> : <Outlet />}</Suspense>}
       </main>
-      <footer className="app-footer"><span>{facility.name} · {facility.type}{facility.city ? ` · ${facility.city}` : ''} · Synthetic demonstration data</span><span><span className="live-dot" />Changes saved on this device</span></footer>
+      <footer className="app-footer"><span>{facility.name} · {facility.type}{facility.city ? ` · ${facility.city}` : ''}{CLOUD ? '' : ' · Synthetic demonstration data'}</span><span className={`sync-${CLOUD ? syncStatus : 'saved'}`} role="status"><span className="live-dot" />{!CLOUD ? 'Changes saved on this device' : syncStatus === 'saved' ? 'All changes saved' : syncStatus === 'saving' ? 'Saving…' : 'No connection: keep this page open, changes are not saved yet'}</span></footer>
     </div>
 
     <PatientDrawer />
@@ -326,7 +327,7 @@ export default function AppShell() {
         <tr><td><span className="kbd">?</span></td><td>This list</td></tr>
         <tr><td><span className="kbd">Esc</span></td><td>Close a dialog</td></tr>
       </tbody></table>
-      <div className="modal-footer"><span><CircleHelp size={14} /> Use the profile menu to sign in as another role.</span><Button onClick={() => setHelpOpen(false)}>Got it<Check size={16} /></Button></div>
+      <div className="modal-footer"><span><CircleHelp size={14} /> {CLOUD ? 'Your access follows your job.' : 'Use the profile menu to sign in as another role.'}</span><Button onClick={() => setHelpOpen(false)}>Got it<Check size={16} /></Button></div>
     </Modal>
 
     <Modal open={resetOpen} onClose={() => setResetOpen(false)} title="Restore the original demo?" subtitle="This replaces changes made in this browser." size="sm"><div className="confirm-copy warning"><span><RefreshCcw size={23} /></span><p>New patients, orders, notes, handovers, codes and payments will be replaced with the original synthetic dataset. You stay signed in.</p></div><div className="modal-footer"><Button variant="ghost" onClick={() => setResetOpen(false)}>Cancel</Button><Button onClick={() => { resetDemo(); setResetOpen(false) }}>Restore demo<RefreshCcw size={16} /></Button></div></Modal>

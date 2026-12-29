@@ -132,18 +132,19 @@ const DAY = 86_400_000
 export interface BillLine { label: string; detail: string; amount: number; kind: 'platform' | 'module' | 'departments' | 'usage' }
 
 /** This facility's usage over the last 30 days, counted from its records. */
-export function liveUsage(state: Pick<HospitalState, 'settings' | 'staff' | 'beds' | 'patients' | 'orders' | 'departments'> & Partial<Pick<HospitalState, 'assessments' | 'appointments'>>, now = Date.now()): TenantUsage {
+export function liveUsage(state: Pick<HospitalState, 'settings' | 'staff' | 'beds' | 'patients' | 'orders' | 'departments'> & Partial<Pick<HospitalState, 'assessments' | 'appointments' | 'serverCounts'>>, now = Date.now()): TenantUsage {
   const since = now - 30 * DAY
   const recent = (at?: string) => Boolean(at) && new Date(at!).getTime() >= since
+  const { visits, labTests, imagingStudies, trainees, teleconsults } = state.serverCounts?.usage ?? {}
   return {
     users: state.staff.filter((member) => !member.suspended && member.status !== 'Pending approval').length,
     beds: state.beds.length,
-    visits: state.patients.filter((patient) => recent(patient.arrival)).length,
-    labTests: state.orders.filter((order) => order.kind === 'Laboratory' && !order.externalProviderId && recent(order.createdAt)).length,
-    imagingStudies: state.orders.filter((order) => order.kind === 'Imaging' && !order.externalProviderId && recent(order.createdAt)).length,
+    visits: visits ?? state.patients.filter((patient) => recent(patient.arrival)).length,
+    labTests: labTests ?? state.orders.filter((order) => order.kind === 'Laboratory' && !order.externalProviderId && recent(order.createdAt)).length,
+    imagingStudies: imagingStudies ?? state.orders.filter((order) => order.kind === 'Imaging' && !order.externalProviderId && recent(order.createdAt)).length,
     departments: state.departments.filter((department) => department.active !== false && isClinical(department.id)).length,
-    trainees: new Set((state.assessments ?? []).filter((item) => recent(item.at)).map((item) => item.traineeId)).size,
-    teleconsults: (state.appointments ?? []).filter((item) => item.mode === 'Video' && item.status === 'Completed' && recent(item.endedAt ?? item.startsAt)).length,
+    trainees: trainees ?? new Set((state.assessments ?? []).filter((item) => recent(item.at)).map((item) => item.traineeId)).size,
+    teleconsults: teleconsults ?? (state.appointments ?? []).filter((item) => item.mode === 'Video' && item.status === 'Completed' && recent(item.endedAt ?? item.startsAt)).length,
   }
 }
 

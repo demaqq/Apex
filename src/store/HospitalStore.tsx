@@ -1,13 +1,16 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { flushSync } from 'react-dom'
+import { checkPassword, CLOUD, CloudError, cloudMe, cloudSignIn, cloudSignOut, hasCloudSession, holdSession, rpc, type CloudMember } from '../lib/cloud'
+import { applicationStatus, blankState, CloudSync, type SyncStatus } from '../lib/sync'
 import { positionById, positionPrivileges } from '../lib/positions'
 import { BREAK_GLASS_HOURS, canSeePatient, SCOPED_ROLES, withUnits } from '../lib/access'
 import { DEFAULT_FEES, nextQueueNo, orderBilling, payerCover, VISIT_LABEL, visitCharges } from '../lib/reception'
 import { DEFAULT_GRADE, gradeById, gradeLabel, rankOf } from '../lib/grades'
 import { canAssess, levelOf, professionOf, ROLE_LEVELS } from '../lib/teaching'
-import { createInitialState, defaultSettings, departmentSeed, invoiceTotals, phoneFor, roleProfiles, setVatRate } from '../data'
+import { createInitialState, defaultSettings, departmentSeed, invoiceTotals, phoneFor, roleProfiles, setSignedInPerson, setVatRate } from '../data'
 import { formatMoney, setCurrency, setExportAudit } from '../lib/format'
 import { onExternalChange, readSecure, writeSecure } from '../lib/secureStore'
-import { chainEvent, clearFailures, clearSessionStart, DEFAULT_SECURITY, markSessionStart, sessionStartedAt } from '../lib/security'
+import { chainEvent, clearFailures, clearSessionStart, DEFAULT_SECURITY, markSessionStart, sessionStartedAt, SIGNOUT_REASON_KEY, verifyAccessKey } from '../lib/security'
 import { PRINTOUT } from '../lib/diagnostics'
 import { makeJoinCode } from '../lib/telecall'
 import { appLink, loadIntegrations, sendTemplateSms, type SmsTemplate } from '../lib/integrations'
@@ -123,6 +126,8 @@ export interface Toast {
   tone: 'success' | 'info' | 'warning'
 }
 
+type NewStaff = Omit<StaffMember, 'id' | 'onDuty' | 'pager' | 'email' | 'phone' | 'license'> & Partial<Pick<StaffMember, 'email' | 'phone'>>
+
 interface HospitalContextValue {
   state: HospitalState
   currentRole: RoleId | null
@@ -136,6 +141,19 @@ interface HospitalContextValue {
   grade: { grade: Grade; year?: number } | null
   myRank: number
   logout: () => void
+  /** Shared system: sign in with email and password. Resolves to a message when it did not work. */
+  cloudLogin: (email: string, password: string, remember: boolean) => Promise<string | null>
+  /** Shared system: whether everything on screen has reached the database. */
+  syncStatus: SyncStatus
+  /** Shared system: the last changes are still being sent after signing out. */
+  leaving: boolean
+  /** Sends everything now; resolves to false if something could not be saved. */
+  saveNow: () => Promise<boolean>
+  /** Checks the signed-in person's own password (demo: the access key). `account` is what failed tries are counted against. */
+  account: string
+  verifyIdentity: (secret: string) => Promise<boolean>
+  /** Plans page of the shared system: current prices and, with a reference, that application. */
+  loadPlans: (reference?: string) => Promise<{ found: boolean; canOpen: boolean }>
   logSecurity: (type: SecurityEvent['type'], detail: string, actor?: string, role?: string) => void
   saveSecurity: (settings: SecuritySettings) => void
   can: (permission: Permission) => boolean
@@ -220,7 +238,7 @@ interface HospitalContextValue {
   recordPayment: (invoiceId: string, method: NonNullable<Invoice['payments']>[number]['method'], amount: number) => void
   generateInvoice: (patientId: string) => void
   restock: (medicationId: string, amount: number) => void
-  createStaff: (input: Omit<StaffMember, 'id' | 'onDuty' | 'pager' | 'email' | 'phone' | 'license'>) => void
+  createStaff: (input: NewStaff) => void
   setStaffSuspended: (id: string, suspended: boolean) => void
   setDepartmentServices: (id: DepartmentId, services: string[]) => void
   myStaffId: string | null
@@ -231,9 +249,9 @@ interface HospitalContextValue {
   savePricing: (pricing: PriceList) => void
   submitApplication: (offModules: ModuleId[], departments?: DepartmentId[]) => void
   /** Public plans page: apply (or send a returned application again). Gives back the reference. */
-  applyForPlan: (input: PlanInput, reference?: string) => string | null
+  applyForPlan: (input: PlanInput, reference?: string) => Promise<string | null>
   /** Public plans page: the applicant reports a payment using its reference. */
-  payAsApplicant: (reference: string, invoiceId: string, method: PaymentMethod, payment: string) => void
+  payAsApplicant: (reference: string, invoiceId: string, method: PaymentMethod, payment: string) => Promise<void>
   reviewTenant: (id: string, approve: boolean, note: string) => void
   issueMonthlyInvoices: () => void
   setDepartmentActive: (id: DepartmentId, active: boolean) => void
@@ -327,6 +345,8 @@ function withVisitPayments(invoices: Invoice[], appointments: Appointment[]) {
 }
 
 function loadState(): HospitalState {
+  // Shared system: nothing is kept on this device; it is loaded after sign-in.
+  if (CLOUD) return blankState(false)
   // Decrypted at start-up (see lib/secureStore).
   return fromSaved(readSecure(DATA_KEY))
 }
@@ -416,9 +436,44 @@ function loadSessionDepartment(): DepartmentId | null {
   return value ? value as DepartmentId : null
 }
 
+/**
+ * Allergies after a triage evaluation. Allergies already on the record are never dropped: a returning patient's
+ * recorded allergy stays when the triage field is left blank, and newly entered ones are added to it.
+ */
+const triageAllergies = (recorded: string[], entered: string[]) => {
+  const known = recorded.filter((item) => !/no known|not yet/i.test(item))
+  const added = entered.filter((item) => !/no known|not yet/i.test(item) && !known.some((other) => other.toLowerCase() === item.toLowerCase()))
+  const all = [...known, ...added]
+  return all.length ? all : ['No known allergies']
+}
+
+/** A specimen label no other order carries, so one tube cannot be matched to another patient's result. */
+const newSpecimenId = (orders: ClinicalOrder[]) => {
+  const used = new Set(orders.flatMap((item) => item.specimen ? [item.specimen.id] : []))
+  for (let tries = 0; tries < 50; tries++) {
+    const id = `SP-${Math.floor(1000 + Math.random() * 9000)}`
+    if (!used.has(id)) return id
+  }
+  return `SP-${Date.now().toString(36).toUpperCase()}`
+}
+
 const makeId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+/** Shared system: two computers can reach the same next number at the same moment, so each number gets a few letters of its own. */
+const numberTail = () => CLOUD ? `-${makeJoinCode().slice(0, 4)}` : ''
+const numberIn = (id: string, prefix: string) => parseInt(id.replace(`${prefix}-`, ''), 10) || 0
 const nextNumber = (ids: string[], prefix: string, start: number) =>
-  `${prefix}-${Math.max(start, ...ids.map((id) => Number(id.replace(`${prefix}-`, '')) || 0)) + 1}`
+  `${prefix}-${Math.max(start, ...ids.map((id) => numberIn(id, prefix))) + 1}${numberTail()}`
+/** A record number nobody else has. Longer in the shared system, where devices cannot see each other's newest patients. */
+function newMrn(patients: Patient[]) {
+  const used = new Set(patients.map((item) => item.mrn))
+  const [low, range] = CLOUD ? [10_000_000, 89_999_999] : [100_000, 899_999]
+  for (;;) { const mrn = `NS-${Math.floor(low + Math.random() * range)}`; if (!used.has(mrn)) return mrn }
+}
+/** Shared system: the person signed in on this device. */
+let cloudMember: CloudMember | null = null
+const unlockKey = (userId: string) => `northstar-cloud-unlock-${userId}`
+/** The signed-in person's staff record. The demo has one person per role. */
+const findMe = (staff: StaffMember[], role: RoleId | null) => staff.find((member) => CLOUD ? member.id === cloudMember?.staffId : member.roleId === role)
 /** Current department list (kept in sync by the provider) so helpers see departments added by the administrator. */
 let liveDepartments = departmentSeed
 const unitName = (id: DepartmentId) => liveDepartments.find((department) => department.id === id)?.shortName ?? id
@@ -434,7 +489,8 @@ export const ROLE_PERMISSIONS: Record<RoleId, Permission[]> = {
   coordinator: ['transfer', 'notes', 'beds', 'records-export'],
   administrator: ['manage'],
   provider: ['pricing'],
-  intern: ['notes', 'clinical-notes', 'vitals', 'prescribe', 'refer'],
+  // Interns (foundation doctors) evaluate patients at triage: history, observations, examination and allergies.
+  intern: ['triage', 'notes', 'clinical-notes', 'vitals', 'prescribe', 'refer'],
   pharmacist: ['dispense', 'notes'],
   receptionist: ['register'],
   theatre: ['theatre', 'anaesthesia', 'notes', 'clinical-notes', 'vitals'],
@@ -491,10 +547,10 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
   // No copy that came from storage is ever saved again. Copies can arrive in quick succession (a booking, then its SMS
   // record), so all of them are remembered: saving the first one after the second would undo the other tab's work.
   const stored = useRef(new WeakSet<HospitalState>(startedFromSaved ? [state] : []))
-  useEffect(() => onExternalChange(DATA_KEY, (value) => { const next = fromSaved(value); stored.current.add(next); setState(next) }), [])
+  useEffect(() => CLOUD ? undefined : onExternalChange(DATA_KEY, (value) => { const next = fromSaved(value); stored.current.add(next); setState(next) }), [])
 
   useEffect(() => {
-    if (stored.current.has(state)) return
+    if (CLOUD || stored.current.has(state)) return
     const json = JSON.stringify(state)
     // Saved encrypted (AES-GCM, device key) where the browser supports it.
     writeSecure(DATA_KEY, json, () => {
@@ -532,8 +588,147 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
     setState((previous) => ({ ...previous, securityEvents: [chainEvent(previous.securityEvents, { type, detail, actor: actor ?? (currentRole ? roleProfiles[currentRole].name : 'Unknown'), ...(role ?? currentRole ? { role: role ?? currentRole ?? undefined } : {}) }), ...previous.securityEvents].slice(0, 2000) }))
   }, [currentRole])
 
+  /* ---------- Shared system ---------- */
+
+  const syncRef = useRef<CloudSync | null>(null)
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>('saved')
+  const [leaving, setLeaving] = useState(false)
+  const [booting, setBooting] = useState(() => hasCloudSession())
+  const [bootError, setBootError] = useState('')
+
+  const forgetPerson = useCallback(() => {
+    clearSessionStart()
+    setCurrentRole(null); setCurrentDepartment(null); setCurrentGrade(null); setCurrentLevel(null); setSelectedPatientId(null)
+  }, [])
+
+  /** Drops the hospital from this browser's memory and ends the session. */
+  const closeWorkspace = useCallback(async () => {
+    syncRef.current?.stop()
+    syncRef.current = null
+    if (cloudMember) setSignedInPerson(cloudMember.role, null)
+    cloudMember = null
+    forgetPerson()
+    setState(blankState(false))
+    setSyncStatus('saved')
+    await cloudSignOut()
+  }, [forgetPerson])
+
+  /** Loads the person's hospital, then shows their workspace. */
+  const openWorkspace = useCallback(async (me: CloudMember) => {
+    syncRef.current?.stop()
+    cloudMember = me
+    setSignedInPerson(me.role, me.staff ? { name: me.staff.name, id: me.staff.id, department: me.staff.department, shift: me.staff.shift, role: me.staff.role } : { name: 'Super admin', id: 'Northstar Cloud' })
+    flushSync(() => setState(blankState(Boolean(me.tenantId))))
+    const sync = new CloudSync(me, {
+      get: () => stateRef.current,
+      apply: (change) => flushSync(() => setState(change)),
+      status: setSyncStatus,
+      warn: (message) => notify(message, 'warning'),
+      changed: (reason, message) => {
+        if (reason === 'role') { void cloudMe().then((next) => next ? openRef.current(next).then(() => notify(message, 'info')) : closeWorkspace()).catch(closeWorkspace); return }
+        try { sessionStorage.setItem(SIGNOUT_REASON_KEY, message) } catch { /* ignore */ }
+        void closeWorkspace()
+      },
+    })
+    syncRef.current = sync
+    await sync.start()
+    try {
+      const unlock = JSON.parse(localStorage.getItem(unlockKey(me.userId)) ?? 'null') as UnlockSecret | null
+      if (unlock) setState((previous) => ({ ...previous, staff: previous.staff.map((item) => item.id === me.staffId ? { ...item, unlock } : item) }))
+    } catch { /* no quick unlock on this device */ }
+    const needed = moduleForRole(me.role)
+    if (needed && !isOn(stateRef.current.settings, needed.id)) throw new CloudError(`${stateRef.current.settings.name} has not switched on ${needed.name}. Ask your administrator.`, 'refused')
+    const grade = me.staff?.grade ?? DEFAULT_GRADE[me.role]
+    setCurrentDepartment(me.staff?.department ?? null)
+    setCurrentGrade(grade ? { grade, ...(grade === 'Resident' ? { year: me.staff?.residentYear ?? 1 } : {}) } : null)
+    setCurrentLevel(me.staff?.level ?? null)
+    setCurrentRole(me.role)
+  }, [closeWorkspace, notify])
+  const openRef = useRef(openWorkspace)
+  openRef.current = openWorkspace
+
+  const cloudLogin = useCallback(async (email: string, password: string, remember: boolean) => {
+    try {
+      const me = await cloudSignIn(email, password, remember)
+      markSessionStart()
+      await openWorkspace(me)
+      setState((previous) => ({ ...previous, securityEvents: [chainEvent(previous.securityEvents, { type: 'sign-in', detail: 'Signed in', actor: roleProfiles[me.role].name, role: me.role }), ...previous.securityEvents] }))
+      return null
+    } catch (error) {
+      await closeWorkspace()
+      if (!(error instanceof CloudError)) console.error(error)
+      return error instanceof CloudError ? error.message : 'Something went wrong. Please try again.'
+    }
+  }, [closeWorkspace, openWorkspace])
+
+  /** A reload keeps the person signed in: the hospital is loaded again before anything is shown. */
+  const resume = useCallback(async () => {
+    setBootError(''); setBooting(true)
+    try {
+      const me = await cloudMe()
+      if (!me) throw new CloudError('Your access has ended. Please sign in again, or ask your administrator.', 'denied')
+      await openWorkspace(me)
+      setBooting(false)
+    } catch (error) {
+      if (error instanceof CloudError && error.kind === 'offline') { setBootError(error.message); return }
+      if (error instanceof CloudError) try { sessionStorage.setItem(SIGNOUT_REASON_KEY, error.message) } catch { /* ignore */ }
+      await closeWorkspace()
+      setBooting(false)
+    }
+  }, [closeWorkspace, openWorkspace])
+  useEffect(() => { if (hasCloudSession()) void resume() }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Changes are sent half a second after the last one; other people's changes are fetched every few seconds.
+  useEffect(() => {
+    if (!CLOUD || !syncRef.current) return
+    // Never say "saved" while something is still waiting to be sent.
+    if (syncRef.current.unsaved) setSyncStatus((status) => status === 'saved' ? 'saving' : status)
+    const timer = window.setTimeout(() => void syncRef.current?.sync(), 500)
+    return () => window.clearTimeout(timer)
+  }, [state])
+  useEffect(() => {
+    if (!CLOUD || (!currentRole && !leaving)) return
+    let last = Date.now()
+    const now = () => { last = Date.now(); void syncRef.current?.sync() }
+    const timer = window.setInterval(() => { if (!document.hidden || Date.now() - last > 20_000) now() }, 4000)
+    // The super admin's client list shows what each client uses now.
+    const usage = currentRole === 'provider' ? window.setInterval(() => { if (!document.hidden) void rpc('refresh_usage').then(now).catch(() => undefined) }, 300_000) : 0
+    const warn = (event: BeforeUnloadEvent) => { if (syncRef.current?.unsaved) event.preventDefault() }
+    window.addEventListener('focus', now); window.addEventListener('online', now); window.addEventListener('beforeunload', warn)
+    return () => { window.clearInterval(timer); window.clearInterval(usage); window.removeEventListener('focus', now); window.removeEventListener('online', now); window.removeEventListener('beforeunload', warn) }
+  }, [currentRole, leaving])
+
+  const saveNow = useCallback(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0)) // let the latest change reach the screen's state first
+    return syncRef.current ? syncRef.current.finish() : true
+  }, [])
+
+  /** The screen is hidden at once; what is still unsaved is sent before the session really ends, however long the connection takes. */
+  const leaveCloud = useCallback(async () => {
+    setLeaving(true)
+    holdSession()
+    forgetPerson()
+    while (syncRef.current && !(await saveNow())) {
+      if (!syncRef.current) break
+      await new Promise((resolve) => setTimeout(resolve, 4000))
+    }
+    await closeWorkspace()
+    setLeaving(false)
+  }, [closeWorkspace, forgetPerson, saveNow])
+
+  const account = CLOUD ? cloudMember?.userId ?? '' : currentRole ?? ''
+  const verifyIdentity = useCallback((secret: string) => CLOUD ? checkPassword(cloudMember?.email ?? '', secret) : Promise.resolve(verifyAccessKey(secret)), [])
+
+  const loadPlans = useCallback(async (reference?: string) => {
+    if (!CLOUD) return { found: Boolean(reference && stateRef.current.tenants.some((item) => item.application?.reference === reference)), canOpen: false }
+    const [pricing, reply] = await Promise.all([rpc<PriceList | null>('price_list', {}, true), reference ? applicationStatus(reference) : null])
+    setState((previous) => ({ ...previous, ...(pricing ? { pricing: { ...DEFAULT_PRICES, ...pricing, modules: { ...DEFAULT_PRICES.modules, ...pricing.modules } } } : {}), tenants: reply ? [reply.tenant] : [], platformInvoices: reply?.invoices ?? [] }))
+    return { found: Boolean(reply), canOpen: Boolean(reply?.canOpen) }
+  }, [])
+
   const logout = useCallback(() => {
     if (currentRole) logSecurity('sign-out', 'Signed out', roleProfiles[currentRole].name, currentRole)
+    if (CLOUD) { void leaveCloud(); return }
     clearSessionStart()
     clearSession()
     setCurrentRole(null)
@@ -541,11 +736,11 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
     setCurrentGrade(null)
     setCurrentLevel(null)
     setSelectedPatientId(null)
-  }, [currentRole, logSecurity])
+  }, [currentRole, leaveCloud, logSecurity])
 
   const can = useCallback((permission: Permission) => {
     if (!currentRole) return false
-    const me = state.staff.find((member) => member.roleId === currentRole)
+    const me = findMe(state.staff, currentRole)
     return (me?.permissions ?? ROLE_PERMISSIONS[currentRole]).includes(permission) || positionPrivileges(me).includes(permission)
   }, [currentRole, state.staff])
 
@@ -580,7 +775,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
     const actor = actorName('Triage team')
     const patient: Patient = {
       id: patientId,
-      mrn: `NS-${String(Math.floor(100000 + Math.random() * 899999))}`,
+      mrn: newMrn(stateRef.current.patients),
       name: input.name.trim(),
       age: input.age,
       sex: input.sex,
@@ -971,9 +1166,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
 
   const portalRegister = useCallback((input: { name: string; age: number; sex: Patient['sex']; phone: string; email?: string }) => {
     const id = makeId('p')
-    const used = new Set(stateRef.current.patients.map((item) => item.mrn))
-    let mrn = ''
-    do { mrn = `NS-${String(Math.floor(100000 + Math.random() * 899999))}` } while (used.has(mrn))
+    const mrn = newMrn(stateRef.current.patients)
     const now = new Date().toISOString()
     const patient: Patient = {
       id, mrn, name: input.name.trim(), age: input.age, sex: input.sex, pronouns: input.sex === 'Female' ? 'she/her' : input.sex === 'Male' ? 'he/him' : 'they/them',
@@ -1123,7 +1316,11 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
   // Reminder service: SMS/email 24 hours and 1 hour before each booked video visit.
   useEffect(() => {
     // Runs in signed-in staff tabs only, so a patient's open portal tab does not send duplicates.
-    const run = () => { if (!currentRole) return; stateRef.current.appointments.filter((item) => item.reminders && dueReminders(item).length).forEach((item) => sendVisitReminder(item.id, true)) }
+    const run = () => { if (!currentRole) return; stateRef.current.appointments.filter((item) => item.reminders && dueReminders(item).length).forEach((item) => {
+      if (!CLOUD) { sendVisitReminder(item.id, true); return }
+      // Many computers are open at once: the first to claim a reminder sends it.
+      void rpc<boolean>('claim', { p_key: `reminder:${item.id}:${item.reminders!.sent.length}` }).then((mine) => { if (mine) sendVisitReminder(item.id, true) }).catch(() => undefined)
+    }) }
     run()
     const timer = window.setInterval(run, 60_000)
     return () => window.clearInterval(timer)
@@ -1233,7 +1430,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
 
   const myStaffId = useMemo(() => {
     if (!currentRole) return null
-    return state.staff.find((member) => member.roleId === currentRole)?.id ?? null
+    return findMe(state.staff, currentRole)?.id ?? null
   }, [currentRole, state.staff])
 
   const recordObservations = useCallback((patientId: string, vitals: Vitals, onOxygen: boolean, consciousness: Consciousness, context: ObservationContext = 'Bedside') => {
@@ -1310,7 +1507,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       const stages = stagesFor(order)
       const next = Math.min(toStage ?? orderStage(order) + 1, stages.length - 1)
       const status = statusForStage(order, next)
-      const specimen = order.kind === 'Laboratory' && !order.externalProviderId && next === 1 ? { id: `SP-${Math.floor(1000 + Math.random() * 9000)}`, type: specimenOf(order, previous.investigations), collectedBy: actor, collectedAt: new Date().toISOString() } : order.specimen
+      const specimen = order.kind === 'Laboratory' && !order.externalProviderId && next === 1 ? { id: newSpecimenId(previous.orders), type: specimenOf(order, previous.investigations), collectedBy: actor, collectedAt: new Date().toISOString() } : order.specimen
       return {
         next: {
           ...previous,
@@ -1349,7 +1546,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       // Clinicians read the impression first; the findings stay in the report.
       const summary = imaging ? comment : labSummary(rows, comment)
       const acquired = imaging && !outside ? order.acquired ?? { by: actor, at: now } : undefined
-      const specimen = order.specimen ?? (outside || imaging ? undefined : { id: `SP-${Math.floor(1000 + Math.random() * 9000)}`, type: specimenOf(order, previous.investigations), collectedBy: actor, collectedAt: now, received: true })
+      const specimen = order.specimen ?? (outside || imaging ? undefined : { id: newSpecimenId(previous.orders), type: specimenOf(order, previous.investigations), collectedBy: actor, collectedAt: now, received: true })
       const step = outside ? 'result entered' : verify ? 'verified' : 'awaiting verification'
       return {
         next: {
@@ -1402,7 +1599,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
     const now = new Date().toISOString()
     const patientId = makeId('p')
     const patient: Patient = {
-      id: patientId, mrn: `NS-${String(Math.floor(100000 + Math.random() * 899999))}`, name: input.name.trim(), age: input.age, sex: input.sex,
+      id: patientId, mrn: newMrn(stateRef.current.patients), name: input.name.trim(), age: input.age, sex: input.sex,
       pronouns: input.sex === 'Female' ? 'she/her' : input.sex === 'Male' ? 'he/him' : 'they/them', complaint: input.complaint.trim(), history: 'Awaiting triage assessment.',
       allergies: ['Not yet recorded'], arrival: now, esi: 3, riskFactors: [], resources: 0, vitals: { hr: 0, rr: 0, spo2: 0, bpSys: 0, bpDia: 0, temp: 0, gcs: 15, pain: 0 },
       department: input.age < 12 ? 'pediatrics' : 'emergency', location: 'Front desk · waiting area', status: 'awaiting-triage', encounterType: 'outpatient', assignedTo: 'Unassigned',
@@ -1414,6 +1611,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
   }, [actorName, commit, notify])
 
   const completeTriage = useCallback((patientId: string, input: { vitals: Vitals; esi: Patient['esi']; history: string; impression: string; allergies: string[]; department: DepartmentId }) => {
+    if (denied(['triage'], 'triage patients')) return
     const actor = actorName('Triage team')
     commit((previous) => {
       const patient = previous.patients.find((item) => item.id === patientId)
@@ -1424,7 +1622,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
           ...previous,
           patients: withTimeline(previous.patients, patientId, { type: 'triage', title: `Triaged ESI ${input.esi}`, detail: `${input.impression}. ${input.history}`.trim(), author: actor, department: input.department }, {
             vitals: input.vitals, observations: [set], esi: input.esi, status: 'waiting', department: input.department, history: input.history || patient.history,
-            allergies: input.allergies.length ? input.allergies : ['No known allergies'], complaint: input.impression || patient.complaint,
+            allergies: triageAllergies(patient.allergies, input.allergies), complaint: input.impression || patient.complaint,
             ...(patient.visit?.type === 'OPD' && input.esi >= 3
               ? { location: `${unitName(input.department)} OPD · waiting`, visit: { ...patient.visit, department: input.department, opd: 'Waiting' as const } }
               : { location: input.esi <= 2 ? 'ED priority queue' : 'Waiting Room A', ...(patient.visit?.type === 'OPD' ? { department: 'emergency', visit: { ...patient.visit, type: 'Emergency' as const, department: 'emergency' } } : {}) }),
@@ -1434,7 +1632,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       }
     })
     notify('Triage complete — patient is waiting for a doctor')
-  }, [actorName, commit, notify])
+  }, [actorName, commit, denied, notify])
 
   const receptionCheckIn = useCallback((input: CheckInInput) => {
     const actor = actorName('Reception')
@@ -1471,7 +1669,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       const status: Patient['status'] = !cleared ? 'awaiting-payment' : investigationOnly ? 'waiting' : 'awaiting-triage'
       const location = !cleared ? 'Reception · cashier' : investigationOnly ? 'Diagnostics waiting area' : 'Triage waiting area'
       const base: Patient = existing ?? {
-        id: patientId, mrn: `NS-${String(Math.floor(100000 + Math.random() * 899999))}`, name: (input.name ?? '').trim(), age: input.age ?? 0, sex: input.sex ?? 'Female',
+        id: patientId, mrn: newMrn(previous.patients), name: (input.name ?? '').trim(), age: input.age ?? 0, sex: input.sex ?? 'Female',
         pronouns: input.sex === 'Female' ? 'she/her' : input.sex === 'Male' ? 'he/him' : 'they/them', complaint: input.complaint.trim(), history: 'Awaiting triage assessment.',
         allergies: ['Not yet recorded'], arrival: now, esi: 3, riskFactors: [], resources: 0, vitals: { hr: 0, rr: 0, spo2: 0, bpSys: 0, bpDia: 0, temp: 0, gcs: 15, pain: 0 },
         department: department.id, location, status, encounterType: 'outpatient', assignedTo: 'Unassigned', timeline: [],
@@ -1483,8 +1681,8 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
         ...(existing ? { arrival: now } : {}),
         timeline: [{ id: makeId('ev'), at: now, type: 'arrival', title: `Checked in at reception · ${VISIT_LABEL[input.type]}`, detail: `${queueNo} · ${department.name}. ${input.payer}${input.payerRef ? ` (${input.payerRef})` : ''}. Bill ${total.toFixed(2)}: ${billing === 'Paid' ? `paid ${patientShare.toFixed(2)}` : billing === 'Covered' ? 'covered by payer' : billing === 'Waived' ? `waived — ${input.waiverReason}` : billing === 'Deferred' ? 'emergency — treat first, bill later' : 'waiting for payment'}.`, author: actor, department: department.id }, ...base.timeline],
       }
-      const firstOrder = Number(nextNumber(previous.orders.map((item) => item.id), 'OR', 8100).replace('OR-', ''))
-      const orders = investigationOnly ? tests.map((test, index): ClinicalOrder => ({ id: `OR-${firstOrder + index}`, patientId, title: test.name, kind: test.kind, department: test.kind === 'Imaging' ? 'radiology' : 'laboratory', priority: 'routine', status: 'ordered', createdAt: now, createdBy: actor, billing: cleared ? billing : 'Unpaid' })) : []
+      const firstOrder = numberIn(nextNumber(previous.orders.map((item) => item.id), 'OR', 8100), 'OR')
+      const orders = investigationOnly ? tests.map((test, index): ClinicalOrder => ({ id: `OR-${firstOrder + index}${numberTail()}`, patientId, title: test.name, kind: test.kind, department: test.kind === 'Imaging' ? 'radiology' : 'laboratory', priority: 'routine', status: 'ordered', createdAt: now, createdBy: actor, billing: cleared ? billing : 'Unpaid' })) : []
       return {
         next: { ...previous, patients: existing ? previous.patients.map((item) => item.id === patientId ? patient : item) : [patient, ...previous.patients], invoices: [invoice, ...previous.invoices], orders: [...orders, ...previous.orders] },
         actor, action: `checked in ${patient.name} for ${VISIT_LABEL[input.type].toLowerCase()} (${queueNo}, ${billing.toLowerCase()})`, department: department.id, patientId,
@@ -1809,9 +2007,20 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
 
   const recordPayment = useCallback((invoiceId: string, method: NonNullable<Invoice['payments']>[number]['method'], amount: number) => {
     const actor = actorName('Billing office')
+    /** Why this payment cannot be recorded: an invoice already settled, an insurer paid twice, or more than the patient still owes. */
+    const problem = (invoice: Invoice | undefined) => {
+      if (!invoice || !(amount > 0)) return 'Enter an amount'
+      if (invoice.status === 'Paid') return `${invoice.id} is already paid`
+      const earlier = invoice.payments ?? []
+      if (method === 'Insurer') return earlier.some((pay) => pay.method === 'Insurer') ? 'The insurer settlement is already recorded' : null
+      const owed = invoiceTotals(invoice).patientPayable - earlier.filter((pay) => pay.method !== 'Insurer').reduce((sum, pay) => sum + pay.amount, 0)
+      return amount > owed + 0.005 ? `That is more than the ${formatMoney(Math.max(0, owed), invoice.currency)} the patient still owes` : null
+    }
+    const blocked = problem(stateRef.current.invoices.find((item) => item.id === invoiceId))
+    if (blocked) { notify(blocked, 'warning'); return }
     commit((previous) => {
       const invoice = previous.invoices.find((item) => item.id === invoiceId)
-      if (!invoice || amount <= 0) return null
+      if (!invoice || problem(invoice)) return null
       const payments = [...(invoice.payments ?? []), { at: new Date().toISOString(), by: actor, method, amount }]
       const totals = invoiceTotals(invoice)
       const paidByPatient = payments.filter((pay) => pay.method !== 'Insurer').reduce((sum, pay) => sum + pay.amount, 0)
@@ -1824,17 +2033,34 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
 
   const generateInvoice = useCallback((patientId: string) => {
     const actor = actorName('Billing office')
+    /**
+     * What is not billed yet in this episode. An order or procedure already on one of the patient's invoices since they
+     * arrived (and not refunded) is left out, so is a second consultation, and the room is billed at most once a day.
+     */
+    const unbilled = (current: HospitalState, patient: Patient) => {
+      const earlier = current.invoices.filter((item) => item.patientId === patient.id && !item.refund && item.issuedAt >= patient.arrival)
+      const billed = new Set(earlier.flatMap((item) => item.items.map((line) => line.code)))
+      const consulted = earlier.some((item) => item.items.some((line) => line.category === 'Consultation'))
+      const roomToday = earlier.some((item) => Date.now() - new Date(item.issuedAt).getTime() < 86_400_000 && item.items.some((line) => line.code === 'SV-04'))
+      const price = (id: string, fallback: number) => current.services.find((item) => item.id === id && item.active)?.price ?? fallback
+      const tariff: Record<string, number> = { Laboratory: 85, Imaging: 420, Medication: 35, Procedure: 650, Physiotherapy: 110, Nutrition: 70, 'Blood bank': 480 }
+      return { earlier, items: [
+        ...(consulted ? [] : [{ id: makeId('b'), description: 'Consultation', code: 'SV-01', category: 'Consultation', quantity: 1, unitPrice: price(patient.department === 'emergency' ? 'SV-03' : 'SV-02', 320) }]),
+        ...current.orders.filter((order) => order.patientId === patientId && !billed.has(order.id)).map((order) => ({ id: makeId('b'), description: `${order.kind}: ${order.title}${order.externalProviderId ? ' (referred)' : ''}`, code: order.id, category: order.kind, quantity: 1, unitPrice: current.investigations.find((item) => item.name === order.title.split(' — ')[0])?.price ?? tariff[order.kind] ?? 100 })),
+        ...((['admitted', 'observation'].includes(patient.status) || patient.encounterType === 'inpatient') && !roomToday ? [{ id: makeId('b'), description: 'Room and nursing (per day)', code: 'SV-04', category: 'Room & nursing', quantity: 1, unitPrice: price('SV-04', 850) }] : []),
+        ...current.theatreCases.filter((item) => item.patientId === patientId && !billed.has(item.id)).map((item) => ({ id: makeId('b'), description: `Procedure: ${item.procedure}`, code: item.id, category: 'Procedure', quantity: 1, unitPrice: price('SV-07', 4200) })),
+      ] }
+    }
+    const now = stateRef.current.patients.find((item) => item.id === patientId)
+    if (now) {
+      const { earlier, items } = unbilled(stateRef.current, now)
+      if (!items.length) { notify(`Nothing new to bill for ${now.name}: everything is already on ${earlier.map((item) => item.id).join(', ')}`, 'warning'); return }
+    }
     commit((previous) => {
       const patient = previous.patients.find((item) => item.id === patientId)
       if (!patient) return null
-      const price = (id: string, fallback: number) => previous.services.find((item) => item.id === id && item.active)?.price ?? fallback
-      const tariff: Record<string, number> = { Laboratory: 85, Imaging: 420, Medication: 35, Procedure: 650, Physiotherapy: 110, Nutrition: 70, 'Blood bank': 480 }
-      const items = [
-        { id: makeId('b'), description: 'Consultation', code: 'SV-01', category: 'Consultation', quantity: 1, unitPrice: price(patient.department === 'emergency' ? 'SV-03' : 'SV-02', 320) },
-        ...previous.orders.filter((order) => order.patientId === patientId).map((order) => ({ id: makeId('b'), description: `${order.kind}: ${order.title}${order.externalProviderId ? ' (referred)' : ''}`, code: order.id, category: order.kind, quantity: 1, unitPrice: previous.investigations.find((item) => item.name === order.title.split(' — ')[0])?.price ?? tariff[order.kind] ?? 100 })),
-        ...((['admitted', 'observation'].includes(patient.status) || patient.encounterType === 'inpatient') ? [{ id: makeId('b'), description: 'Room and nursing (per day)', code: 'SV-04', category: 'Room & nursing', quantity: 1, unitPrice: price('SV-04', 850) }] : []),
-        ...previous.theatreCases.filter((item) => item.patientId === patientId).map((item) => ({ id: makeId('b'), description: `Procedure: ${item.procedure}`, code: item.id, category: 'Procedure', quantity: 1, unitPrice: price('SV-07', 4200) })),
-      ]
+      const { items } = unbilled(previous, patient)
+      if (!items.length) return null
       const subtotal = items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0)
       const insured = Boolean(patient.insurance && patient.insurance !== 'Self-pay')
       const id = nextNumber(previous.invoices.map((item) => item.id), 'INV', 24000)
@@ -1855,18 +2081,20 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
     notify('Stock updated')
   }, [actorName, commit, notify])
 
-  const createStaff = useCallback((input: Omit<StaffMember, 'id' | 'onDuty' | 'pager' | 'email' | 'phone' | 'license'>) => {
+  const createStaff = useCallback((input: NewStaff) => {
+    if (!can('manage')) { notify('Only the administrator can do this', 'warning'); return }
     const actor = actorName('Administrator')
     commit((previous) => {
       const id = nextNumber(previous.staff.map((item) => item.id), 'ST', 0).replace(/ST-(\d)$/, 'ST-0$1')
       const handle = input.name.toLowerCase().replace(/^(dr|mr|ms|mrs)\.?\s+/, '').replace(/,.*$/, '').trim().replace(/\s+/g, '.')
-      const member: StaffMember = { ...input, id, onDuty: false, pager: `PG-${String(4100 + previous.staff.length)}`, email: `${handle}@northstar.example`, phone: `x${2800 + previous.staff.length}`, license: 'Not yet verified' }
+      const member: StaffMember = { ...input, id, onDuty: false, pager: `PG-${String(4100 + previous.staff.length)}`, email: input.email || `${handle}@northstar.example`, phone: input.phone || (CLOUD ? '—' : `x${2800 + previous.staff.length}`), license: 'Not yet verified' }
       return { next: { ...previous, staff: [...previous.staff, member] }, actor, action: `created an account for ${member.name}`, department: member.department }
     })
     notify('Staff account created')
-  }, [actorName, commit, notify])
+  }, [actorName, commit, notify, can])
 
   const setStaffSuspended = useCallback((id: string, suspended: boolean) => {
+    if (!can('manage')) { notify('Only the administrator can do this', 'warning'); return }
     const actor = actorName('Administrator')
     commit((previous) => {
       const member = previous.staff.find((item) => item.id === id)
@@ -1874,7 +2102,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       return { next: { ...previous, staff: previous.staff.map((item) => item.id === id ? { ...item, suspended, onDuty: suspended ? false : item.onDuty } : item) }, actor, action: `${suspended ? 'suspended' : 'reactivated'} the account of ${member.name}`, department: member.department }
     })
     notify(suspended ? 'Account suspended' : 'Account reactivated', 'info')
-  }, [actorName, commit, notify])
+  }, [actorName, commit, notify, can])
 
   const setDepartmentServices = useCallback((id: DepartmentId, services: string[]) => {
     const actor = actorName('Administrator')
@@ -1883,7 +2111,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
   }, [actorName, commit, notify])
 
   const signInBlock = useCallback((role: RoleId) => {
-    const member = stateRef.current.staff.find((item) => item.roleId === role)
+    const member = findMe(stateRef.current.staff, role)
     if (member?.suspended) return `${member.name}'s account is suspended. Ask the administrator to reactivate it.`
     if (member?.status === 'Pending approval') return `${member.name}'s account is waiting for administrator approval.`
     const subscription = stateRef.current.settings.subscription ?? 'Active'
@@ -1928,7 +2156,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
   }, [actorName, can, commit, notify])
 
   const syncLive = (previous: HospitalState, status: SubscriptionStatus, extra: Partial<FacilitySettings> = {}) => ({ settings: { ...previous.settings, subscription: status, ...extra }, tenants: previous.tenants.map((item) => item.live ? { ...item, status } : item) })
-  const nextInvoiceId = (previous: HospitalState) => `NC-${new Date().getFullYear()}-${String(Math.max(200, ...previous.platformInvoices.map((item) => Number(item.id.split('-').pop()) || 0)) + 1).padStart(4, '0')}`
+  const nextInvoiceId = (previous: HospitalState) => `NC-${new Date().getFullYear()}-${String(Math.max(200, ...previous.platformInvoices.map((item) => Number(item.id.split('-')[2]) || 0)) + 1).padStart(4, '0')}${numberTail()}`
 
   /** First sign-in: the administrator chooses the services the facility is made of and applies. */
   const submitApplication = useCallback((offModules: ModuleId[], departments?: DepartmentId[]) => {
@@ -1970,7 +2198,8 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
     if (!can('pricing')) return
     commit((previous) => {
       const invoice = previous.platformInvoices.find((item) => item.id === id)
-      if (!invoice) return null
+      // Only an open invoice can be confirmed, and only a reported payment can be turned down (a second press changes nothing).
+      if (!invoice || !(received ? ['Issued', 'Payment review'] : ['Payment review']).includes(invoice.status)) return null
       const now = new Date().toISOString()
       const platformInvoices = previous.platformInvoices.map((item) => item.id === id ? (received ? { ...item, status: 'Paid' as const, confirmedAt: now } : { ...item, status: 'Issued' as const, note: 'Payment not found — please check the reference and pay again.' }) : item)
       if (invoice.tenantId) {
@@ -1985,7 +2214,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
   }, [can, commit, notify])
 
   /** A new clinic or hospital applies from the public plans page. Nobody is signed in, so everything is checked and trimmed here. */
-  const applyForPlan = useCallback((input: PlanInput, reference?: string) => {
+  const applyForPlan = useCallback(async (input: PlanInput, reference?: string) => {
     const current = stateRef.current
     const existing = reference ? current.tenants.find((item) => item.application?.reference === reference) : undefined
     if (reference && existing?.status !== 'Setup') return null
@@ -2001,11 +2230,22 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       offModules: plan.off, departments: plan.departments, discount: existing?.discount ?? 0, usage: expectedUsage(plan),
       application: { reference: code, size: input.size, contactName, phone: text(input.phone, 30), email: text(input.email, 120), at: new Date().toISOString(), ...(message ? { message } : {}) },
     }
+    if (CLOUD) {
+      // The database checks everything again, makes the reference and decides the status.
+      const given = await rpc<string>('apply_for_plan', { p_tenant: tenant, ...(existing ? { p_reference: code } : {}) }, true)
+      await loadPlans(given)
+      return given
+    }
     commit((previous) => ({ next: { ...previous, tenants: existing ? previous.tenants.map((item) => item.id === existing.id ? tenant : item) : [...previous.tenants, tenant] }, actor: contactName, action: `applied for a plan for ${tenant.name}`, department: 'emergency' }))
     return code
-  }, [commit, notify])
+  }, [commit, loadPlans, notify])
 
-  const payAsApplicant = useCallback((reference: string, invoiceId: string, method: PaymentMethod, payment: string) => {
+  const payAsApplicant = useCallback(async (reference: string, invoiceId: string, method: PaymentMethod, payment: string) => {
+    if (CLOUD) {
+      await rpc('pay_as_applicant', { p_reference: reference, p_invoice: invoiceId, p_method: method, p_payment: payment }, true)
+      await loadPlans(reference)
+      return
+    }
     commit((previous) => {
       const tenant = previous.tenants.find((item) => item.application?.reference === reference)
       const invoice = previous.platformInvoices.find((item) => item.id === invoiceId)
@@ -2018,7 +2258,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
         }, actor: tenant.contact, action: `paid platform invoice ${invoiceId} by ${method}`, department: 'emergency',
       }
     })
-  }, [commit])
+  }, [commit, loadPlans])
 
   /** Super admin decides on an application from the plans page: approve and invoice the first month, or send it back. */
   const reviewTenant = useCallback((id: string, approve: boolean, note: string) => {
@@ -2036,8 +2276,12 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
   }, [can, commit, notify])
 
   /** Super admin bills every active client for this month, from what each has switched on and used. A client is never billed twice for a month. */
-  const issueMonthlyInvoices = useCallback(() => {
+  const issueMonthlyInvoices = useCallback(async () => {
     if (!can('pricing')) return
+    if (CLOUD) {
+      // Bill from what the database counts now, not from what this screen loaded earlier.
+      try { await rpc('refresh_usage'); await saveNow() } catch { notify('No connection — invoices were not issued', 'warning'); return }
+    }
     const period = thisMonth()
     const waiting = unbilledTenants(stateRef.current, period).length
     if (!waiting) { notify('Every active client already has an invoice for this month', 'info'); return }
@@ -2051,17 +2295,19 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       return next === previous ? null : { next, actor: 'Northstar Cloud', action: `issued the ${periodName(period)} invoices`, department: 'emergency' }
     })
     notify(`${waiting} invoice${waiting === 1 ? '' : 's'} issued for ${periodName(period)}`)
-  }, [can, commit, notify])
+  }, [can, commit, notify, saveNow])
 
   /** Administrator switches a department on or off (it counts towards the plan). Records are kept. */
   const setDepartmentActive = useCallback((id: DepartmentId, active: boolean) => {
     if (!can('manage')) { notify('Only the administrator can change the plan', 'warning'); return }
     const actor = actorName('Administrator')
     const name = stateRef.current.departments.find((item) => item.id === id)?.name
-    if (!active && stateRef.current.patients.some((patient) => patient.department === id && patient.status !== 'discharged')) { notify(`${name} still has patients`, 'warning'); return }
+    if (!active && (stateRef.current.serverCounts?.here[id] || stateRef.current.patients.some((patient) => patient.department === id && patient.status !== 'discharged'))) { notify(`${name} still has patients`, 'warning'); return }
     commit((previous) => {
       const offModules = active && DEPARTMENT_MODULE[id] ? withRequirements(previous.settings.offModules ?? [], DEPARTMENT_MODULE[id]) : previous.settings.offModules ?? []
-      return { next: { ...previous, departments: previous.departments.map((item) => item.id === id ? { ...item, active } : item), settings: { ...previous.settings, offModules }, tenants: previous.tenants.map((item) => item.live ? { ...item, offModules } : item) }, actor, action: `switched ${active ? 'on' : 'off'} the ${name} department`, department: id }
+      const departments = previous.departments.map((item) => item.id === id ? { ...item, active } : item)
+      const chosen = CLOUD ? { departments: departments.filter((item) => item.active !== false && isClinical(item.id)).map((item) => item.id) } : {}
+      return { next: { ...previous, departments, settings: { ...previous.settings, offModules }, tenants: previous.tenants.map((item) => item.live ? { ...item, offModules, ...chosen } : item) }, actor, action: `switched ${active ? 'on' : 'off'} the ${name} department`, department: id }
     })
     notify(`${name} switched ${active ? 'on' : 'off'}`)
   }, [actorName, can, commit, notify])
@@ -2103,7 +2349,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
 
   /** The signed-in person as a member of staff, with a doctor's chosen grade applied. */
   const meAsStaff = useCallback((): StaffMember | undefined => {
-    const member = stateRef.current.staff.find((item) => item.roleId === currentRole)
+    const member = findMe(stateRef.current.staff, currentRole)
     if (!member) return undefined
     if (myGrade) return { ...member, grade: myGrade.grade, residentYear: myGrade.year }
     return myLevel ? { ...member, level: myLevel } : member
@@ -2136,12 +2382,13 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
 
   /** Quick-unlock secret: people set their own; the administrator can only clear one (the person then sets a new one). */
   const setUnlock = useCallback((staffId: string, secret: UnlockSecret | null) => {
-    const me = stateRef.current.staff.find((item) => item.roleId === currentRole)
+    const me = findMe(stateRef.current.staff, currentRole)
     const member = stateRef.current.staff.find((item) => item.id === staffId)
     if (!member) return
     const self = me?.id === staffId
     if (!(self && secret) && !(secret === null && (self || can('manage')))) { notify('Only the person can set their own unlock secret', 'warning'); return }
     setState((previous) => ({ ...previous, staff: previous.staff.map((item) => item.id === staffId ? (secret ? { ...item, unlock: secret } : (({ unlock: _removed, ...rest }) => rest)(item)) : item) }))
+    if (CLOUD && self && cloudMember) try { if (secret) localStorage.setItem(unlockKey(cloudMember.userId), JSON.stringify(secret)); else localStorage.removeItem(unlockKey(cloudMember.userId)) } catch { /* only for this session */ }
     logSecurity(secret ? 'unlock-set' : 'unlock-reset', secret ? `${member.name} set a ${secret.method === 'PIN' ? 'PIN' : secret.method === 'Phone digits' ? 'phone-digit code' : 'passphrase'} for quick unlock` : `${member.name}'s quick unlock was cleared`)
     notify(secret ? 'Quick unlock saved' : 'Quick unlock cleared')
   }, [can, currentRole, logSecurity, notify])
@@ -2269,18 +2516,20 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
   }, [can, commit, notify])
 
   const saveDepartment = useCallback((department: Department) => {
+    if (!can('manage')) { notify('Only the administrator can do this', 'warning'); return }
     const actor = actorName('Administrator')
     commit((previous) => {
       const exists = previous.departments.some((item) => item.id === department.id)
       return { next: { ...previous, departments: exists ? previous.departments.map((item) => item.id === department.id ? department : item) : [...previous.departments, department] }, actor, action: `${exists ? 'updated' : 'added'} the ${department.name} department`, department: department.id }
     })
     notify('Department saved')
-  }, [actorName, commit, notify])
+  }, [actorName, commit, notify, can])
 
   const removeDepartment = useCallback((id: DepartmentId) => {
+    if (!can('manage')) { notify('Only the administrator can do this', 'warning'); return }
     const actor = actorName('Administrator')
     const current = stateRef.current
-    const inUse = current.patients.some((patient) => patient.department === id && patient.status !== 'discharged') || current.staff.some((member) => member.department === id) || current.wards.some((ward) => ward.department === id)
+    const inUse = Boolean(current.serverCounts?.here[id]) || current.patients.some((patient) => patient.department === id && patient.status !== 'discharged') || current.staff.some((member) => member.department === id) || current.wards.some((ward) => ward.department === id)
     commit((previous) => {
       const department = previous.departments.find((item) => item.id === id)
       if (!department) return null
@@ -2289,7 +2538,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
         : { next: { ...previous, departments: previous.departments.filter((item) => item.id !== id) }, actor, action: `removed the ${department.name} department`, department: id }
     })
     notify(inUse ? 'Department has patients, staff or wards, so it was deactivated instead of removed' : 'Department removed', inUse ? 'warning' : 'info')
-  }, [actorName, commit, notify])
+  }, [actorName, commit, notify, can])
 
   /** The administrator, or the laboratory / imaging head for their own catalogue. */
   const canEditCatalogue = useCallback((kind: InvestigationItem['kind']) => can('manage') || can(kind === 'Imaging' ? 'imaging-catalogue' : 'lab-catalogue'), [can])
@@ -2316,15 +2565,17 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
   }, [actorName, commit, notify, canEditCatalogue])
 
   const saveProvider = useCallback((provider: ExternalProvider) => {
+    if (!can('manage')) { notify('Only the administrator can do this', 'warning'); return }
     const actor = actorName('Administrator')
     commit((previous) => {
       const exists = previous.providers.some((item) => item.id === provider.id)
       return { next: { ...previous, providers: exists ? previous.providers.map((item) => item.id === provider.id ? provider : item) : [...previous.providers, provider] }, actor, action: `${exists ? 'updated' : 'added'} external provider ${provider.name}`, department: 'laboratory' }
     })
     notify('Provider saved')
-  }, [actorName, commit, notify])
+  }, [actorName, commit, notify, can])
 
   const removeProvider = useCallback((id: string) => {
+    if (!can('manage')) { notify('Only the administrator can do this', 'warning'); return }
     const actor = actorName('Administrator')
     commit((previous) => {
       const provider = previous.providers.find((item) => item.id === id)
@@ -2335,7 +2586,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
         : { next: { ...previous, providers: previous.providers.filter((item) => item.id !== id) }, actor, action: `removed external provider ${provider.name}`, department: 'laboratory' }
     })
     notify('Provider updated', 'info')
-  }, [actorName, commit, notify])
+  }, [actorName, commit, notify, can])
 
   const requestAccess = useCallback((input: { name: string; roleId: RoleId; department: DepartmentId; specialty: string; email: string; grade?: Grade; residentYear?: number; level?: string; unlock?: UnlockSecret }) => {
     commit((previous) => {
@@ -2348,6 +2599,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
   }, [commit, notify])
 
   const approveStaff = useCallback((id: string) => {
+    if (!can('manage')) { notify('Only the administrator can do this', 'warning'); return }
     const actor = actorName('Administrator')
     commit((previous) => {
       const member = previous.staff.find((item) => item.id === id)
@@ -2355,7 +2607,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       return { next: { ...previous, staff: previous.staff.map((item) => item.id === id ? { ...item, status: 'Active', pager: item.pager === '—' ? `PG-${String(4100 + previous.staff.length)}` : item.pager } : item) }, actor, action: `approved the account of ${member.name}`, department: member.department }
     })
     notify('Account approved')
-  }, [actorName, commit, notify])
+  }, [actorName, commit, notify, can])
 
   const assignPosition = useCallback((staffId: string, position: PositionId, until?: string, note?: string) => {
     const actor = actorName('Administrator')
@@ -2382,13 +2634,14 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
   }, [actorName, can, commit, notify])
 
   const setStaffPermissions = useCallback((id: string, list: Permission[]) => {
+    if (!can('manage')) { notify('Only the administrator can do this', 'warning'); return }
     const actor = actorName('Administrator')
     commit((previous) => {
       const member = previous.staff.find((item) => item.id === id)
       if (!member) return null
       return { next: { ...previous, staff: previous.staff.map((item) => item.id === id ? { ...item, permissions: list } : item) }, actor, action: `changed the access of ${member.name}`, department: member.department }
     })
-  }, [actorName, commit])
+  }, [actorName, commit, can, notify])
 
   const saveFormularyItem = useCallback((item: FormularyItem) => {
     const actor = actorName('Pharmacy team')
@@ -2539,14 +2792,23 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<HospitalContextValue>(() => ({
     state: scopedState, currentRole, profile, grade: myGrade, level: myLevel, myRank, selectedPatientId, toasts, scoped, outsidePatients, breakGlass, linkDepartment, unlinkDepartment,
-    login, logout, can, setSelectedPatientId: currentRole === 'administrator' || currentRole === 'provider' ? noPatientAccess : guardedSelect,
+    login, logout, cloudLogin, syncStatus, leaving, saveNow, account, verifyIdentity, loadPlans, can, setSelectedPatientId: currentRole === 'administrator' || currentRole === 'provider' ? noPatientAccess : guardedSelect,
     addTriage, retriage, addReferral, updateReferral, addOrder, updateOrder, transferPatient, addNote, dischargePatient,
     createPrescription, setPrescriptionStatus, collectPrescription, sendErx, setInvoiceStatus, scheduleAppointment, startTeleconsult, recordTeleConsent, finishTeleconsult, portalRegister, requestVideoVisit, cancelVideoVisit, markRefundIssued, recordReceiptSent, updateIntake, rateVisit, setVisitPharmacy, claimOnDemand, sendVisitReminder, openThread, sendTestSms, patientMessage, replyThread, setAppointmentStatus, setStaffDuty, activateCode, standDownCode,
     saveReport, recordObservations, saveRound, reviewRound, addChartEntry, attachImages, removeImage, saveAssessment, rejectSpecimen, escalatePatient, advanceOrder, setBedState, addHandover, acknowledgeHandover, registerPatient, receptionCheckIn, settleAtReception, opdCall, opdFinish, completeTriage, sendPage, acknowledgePage,
     advanceTheatreCase, toggleChecklist, saveAnaesthesia, logAnaesthesia, cosignNote, saveEvaluation, dischargeWithSummary, recordGrowth, recordPayment, generateInvoice, restock, createStaff, setStaffSuspended, setDepartmentServices, myStaffId,
     signInBlock, logSecurity, saveSecurity, setUnlock, updateSettings, setModules, savePricing, meAsStaff, addAssessment, acknowledgeAssessment, submitApplication, applyForPlan, payAsApplicant, reviewTenant, issueMonthlyInvoices, setDepartmentActive, reviewApplication, payPlatformInvoice, confirmPlatformPayment, saveService, requestService, decideService, updateTenant, requestConnection, setConnectionStatus, saveNetworkFacility, referOut, updateExternalReferral, saveDepartment, removeDepartment, saveInvestigation, canEditCatalogue, removeInvestigation, saveProvider, removeProvider, requestAccess, approveStaff, assignPosition, removePosition, setStaffPermissions, saveFormularyItem, receiveStock, writeOffStock,
     resetDemo, notify, dismissToast,
-  }), [saveReport, recordObservations, saveRound, reviewRound, addChartEntry, attachImages, removeImage, attachImages, removeImage, saveAssessment, rejectSpecimen, escalatePatient, advanceOrder, setBedState, addHandover, acknowledgeHandover, registerPatient, receptionCheckIn, settleAtReception, opdCall, opdFinish, completeTriage, sendPage, acknowledgePage, advanceTheatreCase, toggleChecklist, saveAnaesthesia, logAnaesthesia, cosignNote, saveEvaluation, dischargeWithSummary, recordGrowth, recordPayment, generateInvoice, restock, createStaff, setStaffSuspended, setDepartmentServices, myStaffId, signInBlock, logSecurity, saveSecurity, updateSettings, setModules, savePricing, meAsStaff, addAssessment, acknowledgeAssessment, submitApplication, applyForPlan, payAsApplicant, reviewTenant, issueMonthlyInvoices, setDepartmentActive, reviewApplication, payPlatformInvoice, confirmPlatformPayment, saveService, requestService, decideService, updateTenant, requestConnection, setConnectionStatus, saveNetworkFacility, referOut, updateExternalReferral, saveDepartment, removeDepartment, saveInvestigation, canEditCatalogue, removeInvestigation, saveProvider, removeProvider, requestAccess, approveStaff, assignPosition, removePosition, setStaffPermissions, saveFormularyItem, receiveStock, writeOffStock, scopedState, scoped, outsidePatients, breakGlass, linkDepartment, unlinkDepartment, guardedSelect, currentRole, profile, myGrade, myLevel, myRank, selectedPatientId, toasts, login, logout, can, addTriage, retriage, addReferral, updateReferral, addOrder, updateOrder, transferPatient, addNote, dischargePatient, createPrescription, setPrescriptionStatus, collectPrescription, sendErx, collectPrescription, sendErx, setInvoiceStatus, scheduleAppointment, startTeleconsult, recordTeleConsent, finishTeleconsult, portalRegister, requestVideoVisit, cancelVideoVisit, markRefundIssued, recordReceiptSent, updateIntake, rateVisit, setVisitPharmacy, claimOnDemand, sendVisitReminder, openThread, sendTestSms, patientMessage, replyThread, setAppointmentStatus, setStaffDuty, activateCode, standDownCode, resetDemo, notify, dismissToast])
+  }), [cloudLogin, syncStatus, leaving, saveNow, account, verifyIdentity, loadPlans, saveReport, recordObservations, saveRound, reviewRound, addChartEntry, attachImages, removeImage, attachImages, removeImage, saveAssessment, rejectSpecimen, escalatePatient, advanceOrder, setBedState, addHandover, acknowledgeHandover, registerPatient, receptionCheckIn, settleAtReception, opdCall, opdFinish, completeTriage, sendPage, acknowledgePage, advanceTheatreCase, toggleChecklist, saveAnaesthesia, logAnaesthesia, cosignNote, saveEvaluation, dischargeWithSummary, recordGrowth, recordPayment, generateInvoice, restock, createStaff, setStaffSuspended, setDepartmentServices, myStaffId, signInBlock, logSecurity, saveSecurity, updateSettings, setModules, savePricing, meAsStaff, addAssessment, acknowledgeAssessment, submitApplication, applyForPlan, payAsApplicant, reviewTenant, issueMonthlyInvoices, setDepartmentActive, reviewApplication, payPlatformInvoice, confirmPlatformPayment, saveService, requestService, decideService, updateTenant, requestConnection, setConnectionStatus, saveNetworkFacility, referOut, updateExternalReferral, saveDepartment, removeDepartment, saveInvestigation, canEditCatalogue, removeInvestigation, saveProvider, removeProvider, requestAccess, approveStaff, assignPosition, removePosition, setStaffPermissions, saveFormularyItem, receiveStock, writeOffStock, scopedState, scoped, outsidePatients, breakGlass, linkDepartment, unlinkDepartment, guardedSelect, currentRole, profile, myGrade, myLevel, myRank, selectedPatientId, toasts, login, logout, can, addTriage, retriage, addReferral, updateReferral, addOrder, updateOrder, transferPatient, addNote, dischargePatient, createPrescription, setPrescriptionStatus, collectPrescription, sendErx, collectPrescription, sendErx, setInvoiceStatus, scheduleAppointment, startTeleconsult, recordTeleConsent, finishTeleconsult, portalRegister, requestVideoVisit, cancelVideoVisit, markRefundIssued, recordReceiptSent, updateIntake, rateVisit, setVisitPharmacy, claimOnDemand, sendVisitReminder, openThread, sendTestSms, patientMessage, replyThread, setAppointmentStatus, setStaffDuty, activateCode, standDownCode, resetDemo, notify, dismissToast])
+
+  // Shared system, after a reload: nothing is shown until the hospital has been loaded again.
+  if (booting) return (
+    <main className="cloud-splash" role="status">
+      {bootError
+        ? <><b>Not connected</b><p>{bootError}</p><div><button type="button" className="button button-primary button-md" onClick={() => void resume()}>Try again</button><button type="button" className="button button-ghost button-md" onClick={() => { void closeWorkspace().then(() => setBooting(false)) }}>Sign out</button></div></>
+        : <><span className="live-dot" /><p>Loading your workspace…</p></>}
+    </main>
+  )
 
   return <HospitalContext.Provider value={value}>{children}</HospitalContext.Provider>
 }
