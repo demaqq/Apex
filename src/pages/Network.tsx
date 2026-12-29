@@ -8,17 +8,26 @@ import { downloadCsv, relativeTime } from '../lib/format'
 import { useHospital } from '../store/HospitalStore'
 import type { DepartmentId, Patient, Referral } from '../types'
 
-const fixedPositions: Record<string, { x: number; y: number }> = {
-  emergency: { x: 405, y: 300 }, cardiology: { x: 160, y: 130 }, neurology: { x: 410, y: 80 }, radiology: { x: 685, y: 120 },
-  laboratory: { x: 825, y: 280 }, icu: { x: 145, y: 330 }, surgery: { x: 240, y: 505 }, ward: { x: 510, y: 520 },
-  pharmacy: { x: 770, y: 495 }, pediatrics: { x: 670, y: 335 }, obgyn: { x: 65, y: 510 },
-  'internal-medicine': { x: 410, y: 445 }, ent: { x: 875, y: 90 }, dermatology: { x: 885, y: 490 },
-}
+/** Where each department sits, row by row (seven across). Emergency is in the middle, close to the units it calls most. */
+const MAP_ORDER: DepartmentId[] = [
+  'cardiology', 'icu', 'neurology', 'radiology', 'laboratory', 'ent', 'ophthalmology',
+  'surgery', 'or', 'internal-medicine', 'emergency', 'pediatrics', 'nicu', 'obgyn',
+  'orthopedics', 'oncology', 'ward', 'pharmacy', 'endocrinology', 'psychiatry', 'dermatology',
+]
+const COLUMNS = 7
+const ROW_HEIGHT = 160
 
-/** Departments added by an administrator get a spot along the bottom of the map. */
-const positions = new Proxy(fixedPositions, {
-  get: (target, key: string) => target[key] ?? { x: 90 + ((Array.from(key).reduce((sum, ch) => sum + ch.charCodeAt(0), 0) * 97) % 780), y: 545 },
-}) as Record<DepartmentId, { x: number; y: number }>
+/** One place per department, never shared: departments added by an administrator continue on the next row. */
+function layoutMap(ids: DepartmentId[]) {
+  const order = [...MAP_ORDER.filter((id) => ids.includes(id)), ...ids.filter((id) => !MAP_ORDER.includes(id))]
+  const rows = Math.max(3, Math.ceil(order.length / COLUMNS))
+  const spots = new Map(order.map((id, index) => {
+    const column = index % COLUMNS
+    return [id, { x: 72 + column * 136, y: Math.floor(index / COLUMNS) * ROW_HEIGHT + 78 + (column % 2 ? 20 : -20) }] as const
+  }))
+  // The strip below the last row is for the legend.
+  return { spots, height: rows * ROW_HEIGHT + 40 }
+}
 
 export default function Network() {
   const { state, profile, can, setSelectedPatientId, updateReferral, notify } = useHospital()
@@ -31,6 +40,8 @@ export default function Network() {
   const [pickerQuery, setPickerQuery] = useState('')
   const [referralPatient, setReferralPatient] = useState<Patient | null>(null)
 
+  const mapped = state.departments.filter((department) => department.active !== false || department.id === selectedDept)
+  const { spots, height } = layoutMap(mapped.map((department) => department.id))
   const selected = departmentById(state.departments, selectedDept)
   const activeConnections = state.referrals.filter((referral) => ['pending', 'accepted'].includes(referral.status))
   const visibleConnections = linkFilter ? activeConnections.filter((referral) => referral.from === selectedDept || referral.to === selectedDept) : activeConnections
@@ -57,33 +68,34 @@ export default function Network() {
   }
 
   return <motion.div className="network-page" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
-    <PageHeader eyebrow="CLOSED-LOOP CARE · 14 CONNECTED DEPARTMENTS" title="Interdepartmental care network" description="Follow every clinical question from request to recommendation — without losing the patient context." actions={<><Button variant="secondary" icon={Download} onClick={exportNetwork}>Export referrals</Button>{can('refer') && <Button icon={Plus} onClick={() => setPickerOpen(true)}>New referral</Button>}</>} />
+    <PageHeader eyebrow={`CLOSED-LOOP CARE · ${state.departments.filter((department) => department.active !== false).length} CONNECTED DEPARTMENTS`} title="Interdepartmental care network" description="Follow every clinical question from request to recommendation — without losing the patient context." actions={<><Button variant="secondary" icon={Download} onClick={exportNetwork}>Export referrals</Button>{can('refer') && <Button icon={Plus} onClick={() => setPickerOpen(true)}>New referral</Button>}</>} />
 
     <div className="network-summary-strip"><div><span><NetworkIcon size={18} /></span><p><b>{activeConnections.length}</b><small>Active connections</small></p></div><div><span><TimerReset size={18} /></span><p><b>{state.referrals.filter((referral) => referral.status === 'pending').length}</b><small>Awaiting response</small></p></div><div><span><ClipboardCheck size={18} /></span><p><b>{closedRate}%</b><small>Closed-loop completion</small></p></div><div><span><UsersRound size={18} /></span><p><b>{new Set(activeConnections.map((referral) => referral.patientId)).size}</b><small>Patients in active handoffs</small></p></div><div className="network-summary-note"><ShieldCheck size={17} /><p>Every action is attributed and written to the shared episode.</p></div></div>
 
     <div className="network-layout">
       <Panel className="network-map-panel" title="Live hospital pathways" action={<div className="network-map-actions">{linkFilter && <button onClick={() => setLinkFilter(false)}>Show all<X size={13} /></button>}<span className="panel-live"><span className="live-dot" />LIVE</span></div>}>
         <div className="panel-subhead">Select a department to isolate its active connections.<span>{visibleConnections.length} pathways shown</span></div>
-        <div className="network-map">
-          <svg viewBox="0 0 960 600" preserveAspectRatio="none" aria-hidden="true">
+        <div className="network-map"><div className="network-canvas" style={{ height }}>
+          <svg viewBox={`0 0 960 ${height}`} preserveAspectRatio="none" aria-hidden="true">
             <defs><marker id="network-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" /></marker></defs>
             {visibleConnections.map((referral, index) => {
-              const from = positions[referral.from]
-              const to = positions[referral.to]
+              const from = spots.get(referral.from)
+              const to = spots.get(referral.to)
+              if (!from || !to) return null
               const curve = Math.max(30, Math.abs(to.x - from.x) * 0.12) * (index % 2 ? -1 : 1)
               const midX = (from.x + to.x) / 2
               const midY = (from.y + to.y) / 2 - curve
               return <g key={referral.id} className={`network-link ${referral.priority}`}><path d={`M ${from.x} ${from.y} Q ${midX} ${midY} ${to.x} ${to.y}`} /><circle r="3"><animateMotion dur={`${4 + index * 0.4}s`} repeatCount="indefinite" path={`M ${from.x} ${from.y} Q ${midX} ${midY} ${to.x} ${to.y}`} /></circle></g>
             })}
           </svg>
-          {state.departments.map((department) => {
-            const point = positions[department.id]
+          {mapped.map((department) => {
+            const point = spots.get(department.id)!
             const count = activeConnections.filter((referral) => referral.from === department.id || referral.to === department.id).length
             const isConnected = !linkFilter || department.id === selectedDept || visibleConnections.some((referral) => referral.from === department.id || referral.to === department.id)
-            return <button key={department.id} className={`network-node ${selectedDept === department.id ? 'selected' : ''} ${!isConnected ? 'dimmed' : ''}`} style={{ left: `${point.x / 9.6}%`, top: `${point.y / 6}%`, '--dept': department.color } as React.CSSProperties} onClick={() => { setSelectedDept(department.id); setLinkFilter(true) }}><span className="network-node-icon"><DepartmentIcon id={department.id} size={21} />{count > 0 && <b>{count}</b>}</span><strong>{department.shortName}</strong><small>{department.capacity - department.occupied} spaces</small></button>
+            return <button key={department.id} className={`network-node ${selectedDept === department.id ? 'selected' : ''} ${!isConnected ? 'dimmed' : ''}`} style={{ left: `${point.x / 9.6}%`, top: point.y, '--dept': department.color } as React.CSSProperties} onClick={() => { setSelectedDept(department.id); setLinkFilter(true) }}><span className="network-node-icon"><DepartmentIcon id={department.id} size={21} />{count > 0 && <b>{count}</b>}</span><strong>{department.shortName}</strong><small>{department.capacity - department.occupied} spaces</small></button>
           })}
           <div className="network-map-legend"><span><i className="emergent" />Emergent</span><span><i className="urgent" />Urgent</span><span><i className="routine" />Routine</span></div>
-        </div>
+        </div></div>
       </Panel>
 
       <Panel className="network-inspector" title="Connection inspector" action={<button className="icon-button" onClick={() => { setLinkFilter(false); setSelectedDept('emergency') }} title="Reset network view"><CircleDot size={16} /></button>}>

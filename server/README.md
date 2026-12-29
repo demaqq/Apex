@@ -23,6 +23,9 @@ SMS are only recorded in the log.
 Flow: the portal calls `POST /api/payments/checkout` → redirects to the provider → the provider returns the
 patient to `/care?paid=<reference>` → the portal calls `GET /api/payments/verify`, which asks the provider directly.
 The visit or message is created only when the provider reports the payment as successful for the right amount.
+For a paid result, `priceOk` is the server's own check that the amount and currency cover its listed price for the
+service the checkout was started for; the portal books nothing when it is `false`. Run `bun test tests/server` for
+the API checks.
 
 ## SMS
 

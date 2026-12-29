@@ -10,7 +10,7 @@
 import { config } from './config'
 import { clientIp, corsHeaders, HttpError, json, originAllowed, rateLimit, readJson } from './http'
 import { createCheckout, sandboxComplete, sandboxPage, verifyPayment, type CheckoutInput } from './payments'
-import { sendSms, TEMPLATES, type TemplateId } from './sms'
+import { normalisePhone, sendSms, TEMPLATES, type TemplateId } from './sms'
 
 const MINUTE = 60_000
 
@@ -57,7 +57,9 @@ export async function handle(request: Request): Promise<Response> {
     if (path === '/api/sms/send' && request.method === 'POST') {
       const body = await readJson<{ to: string; template: TemplateId; params?: Record<string, unknown> }>(request)
       rateLimit(`sms-ip:${ip}`, cfg.smsPerIp, 60 * MINUTE)
-      rateLimit(`sms-to:${String(body?.to ?? '').replace(/\D/g, '')}`, cfg.smsPerNumber, 60 * MINUTE)
+      // Key on the normalised number, so "0911…", "+251 911…" and "911…" share one limit.
+      const rawTo = String(body?.to ?? '')
+      rateLimit(`sms-to:${normalisePhone(rawTo) ?? rawTo.replace(/\D/g, '')}`, cfg.smsPerNumber, 60 * MINUTE)
       const appOrigins = [url.origin, ...cfg.allowedOrigins, request.headers.get('origin') ?? ''].filter(Boolean)
       const params = body?.params && typeof body.params === 'object' && !Array.isArray(body.params) ? body.params : {}
       return json(await sendSms(cfg, String(body?.to ?? ''), body?.template, params, appOrigins), 200, cors)

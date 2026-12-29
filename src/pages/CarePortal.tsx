@@ -59,7 +59,7 @@ export default function CarePortal() {
       const result = await verifyCheckout(paid, session ?? undefined)
       if (result.status === 'pending') { setReturned({ notice: { tone: 'warn', text: `${PROVIDER_NAME[result.provider] ?? 'The payment provider'} has not confirmed the payment yet.`, retry: true } }); return }
       if (result.status === 'failed') { clearPending(); clearReturnParams(); setReturned({ notice: { tone: 'warn', text: 'The payment did not go through, so nothing was booked. Please try again.' } }); return }
-      if (result.amount + 0.005 < pending.amount) { clearPending(); clearReturnParams(); setReturned({ notice: { tone: 'warn', text: `The amount paid does not match the price. Contact the clinic with reference ${paid}.` } }); return }
+      if (result.priceOk === false || result.amount + 0.005 < pending.amount) { clearPending(); clearReturnParams(); setReturned({ notice: { tone: 'warn', text: `The amount paid does not match the price. Contact the clinic with reference ${paid}.` } }); return }
       const gateway = { reference: paid, provider: result.provider, amount: result.amount, method: result.method, currency: result.currency }
       markProcessed(paid); clearPending(); clearReturnParams()
       if (pending.kind === 'visit') {
