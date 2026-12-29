@@ -422,7 +422,7 @@ function loadSessionDepartment(): DepartmentId | null {
  */
 const triageAllergies = (recorded: string[], entered: string[]) => {
   const known = recorded.filter((item) => !/no known|not yet/i.test(item))
-  const added = entered.filter((item) => !known.some((other) => other.toLowerCase() === item.toLowerCase()))
+  const added = entered.filter((item) => !/no known|not yet/i.test(item) && !known.some((other) => other.toLowerCase() === item.toLowerCase()))
   const all = [...known, ...added]
   return all.length ? all : ['No known allergies']
 }
