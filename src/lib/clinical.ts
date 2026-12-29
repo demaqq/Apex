@@ -60,6 +60,20 @@ export function observationFlags(v: Vitals, age: number) {
   return flags
 }
 
+/**
+ * Observations that cannot be real (a typo such as heart rate 900 or SpO₂ 150 %). Wide enough for infants and very sick
+ * patients, so it only catches entry errors. Returns the readings to re-check, or an empty list.
+ */
+export function implausibleVitals(v: Partial<Vitals>): string[] {
+  const limits: Array<[keyof Vitals, string, number, number]> = [
+    ['hr', 'heart rate', 20, 300], ['rr', 'respiratory rate', 4, 100], ['spo2', 'SpO₂', 50, 100], ['bpSys', 'systolic BP', 30, 300],
+    ['bpDia', 'diastolic BP', 10, 200], ['temp', 'temperature', 25, 45], ['gcs', 'GCS', 3, 15], ['pain', 'pain score', 0, 10],
+  ]
+  const wrong = limits.filter(([key, , low, high]) => v[key] !== undefined && (!Number.isFinite(v[key]) || v[key]! < low || v[key]! > high)).map(([, label]) => label)
+  if (v.bpSys !== undefined && v.bpDia !== undefined && v.bpDia >= v.bpSys && !wrong.includes('diastolic BP')) wrong.push('diastolic BP (must be below systolic)')
+  return wrong
+}
+
 /* ---------------- Order stages ---------------- */
 
 export const ORDER_STAGES: Record<OrderKind, string[]> = {

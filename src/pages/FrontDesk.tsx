@@ -6,6 +6,7 @@ import { Button, Chip, EmptyState, EsiBadge, Metric, Modal, PageHeader, Panel, P
 import { calculateEsi, departmentById, esiLabels, vatIn } from '../data'
 import { formatCurrency, formatTime, formatTotal, minutesSince } from '../lib/format'
 import { useNow } from '../lib/hooks'
+import { implausibleVitals } from '../lib/clinical'
 import { BILLING_TONE, DEFAULT_FEES, opdDepartments, PAYERS, payerCover, VISIT_LABEL, visitCharges } from '../lib/reception'
 import { useHospital } from '../store/HospitalStore'
 import { doneHere } from '../lib/diagnostics'
@@ -275,6 +276,8 @@ export function TriageEvaluationModal({ patient, onClose }: { patient: Patient; 
 
   const submit = () => {
     if (history.trim().length < 5 || !complete || !esi) { setError('Record the history, all six observations and an ESI level.'); return }
+    const wrong = implausibleVitals(vitals)
+    if (wrong.length) { setError(`Check the ${wrong.join(', ')}: the value is outside a possible range.`); return }
     completeTriage(patient.id, { vitals, esi: esi as Patient['esi'], history: `${history.trim()}${exam.trim() ? ` Examination: ${exam.trim()}` : ''}`, impression: impression.trim(), allergies: allergies.split(',').map((item) => item.trim()).filter(Boolean), department })
     onClose()
   }
