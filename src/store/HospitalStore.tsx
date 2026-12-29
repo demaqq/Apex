@@ -2007,7 +2007,8 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
     if (!can('pricing')) return
     commit((previous) => {
       const invoice = previous.platformInvoices.find((item) => item.id === id)
-      if (!invoice) return null
+      // Only an open invoice can be confirmed, and only a reported payment can be turned down (a second press changes nothing).
+      if (!invoice || !(received ? ['Issued', 'Payment review'] : ['Payment review']).includes(invoice.status)) return null
       const now = new Date().toISOString()
       const platformInvoices = previous.platformInvoices.map((item) => item.id === id ? (received ? { ...item, status: 'Paid' as const, confirmedAt: now } : { ...item, status: 'Issued' as const, note: 'Payment not found — please check the reference and pay again.' }) : item)
       if (invoice.tenantId) {
