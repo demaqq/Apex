@@ -1835,9 +1835,20 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
 
   const recordPayment = useCallback((invoiceId: string, method: NonNullable<Invoice['payments']>[number]['method'], amount: number) => {
     const actor = actorName('Billing office')
+    /** Why this payment cannot be recorded: an invoice already settled, an insurer paid twice, or more than the patient still owes. */
+    const problem = (invoice: Invoice | undefined) => {
+      if (!invoice || !(amount > 0)) return 'Enter an amount'
+      if (invoice.status === 'Paid') return `${invoice.id} is already paid`
+      const earlier = invoice.payments ?? []
+      if (method === 'Insurer') return earlier.some((pay) => pay.method === 'Insurer') ? 'The insurer settlement is already recorded' : null
+      const owed = invoiceTotals(invoice).patientPayable - earlier.filter((pay) => pay.method !== 'Insurer').reduce((sum, pay) => sum + pay.amount, 0)
+      return amount > owed + 0.005 ? `That is more than the ${formatMoney(Math.max(0, owed), invoice.currency)} the patient still owes` : null
+    }
+    const blocked = problem(stateRef.current.invoices.find((item) => item.id === invoiceId))
+    if (blocked) { notify(blocked, 'warning'); return }
     commit((previous) => {
       const invoice = previous.invoices.find((item) => item.id === invoiceId)
-      if (!invoice || amount <= 0) return null
+      if (!invoice || problem(invoice)) return null
       const payments = [...(invoice.payments ?? []), { at: new Date().toISOString(), by: actor, method, amount }]
       const totals = invoiceTotals(invoice)
       const paidByPatient = payments.filter((pay) => pay.method !== 'Insurer').reduce((sum, pay) => sum + pay.amount, 0)
