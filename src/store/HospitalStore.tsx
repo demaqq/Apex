@@ -1893,6 +1893,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
   }, [actorName, commit, notify])
 
   const createStaff = useCallback((input: Omit<StaffMember, 'id' | 'onDuty' | 'pager' | 'email' | 'phone' | 'license'>) => {
+    if (!can('manage')) { notify('Only the administrator can do this', 'warning'); return }
     const actor = actorName('Administrator')
     commit((previous) => {
       const id = nextNumber(previous.staff.map((item) => item.id), 'ST', 0).replace(/ST-(\d)$/, 'ST-0$1')
@@ -1901,9 +1902,10 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       return { next: { ...previous, staff: [...previous.staff, member] }, actor, action: `created an account for ${member.name}`, department: member.department }
     })
     notify('Staff account created')
-  }, [actorName, commit, notify])
+  }, [actorName, commit, notify, can])
 
   const setStaffSuspended = useCallback((id: string, suspended: boolean) => {
+    if (!can('manage')) { notify('Only the administrator can do this', 'warning'); return }
     const actor = actorName('Administrator')
     commit((previous) => {
       const member = previous.staff.find((item) => item.id === id)
@@ -1911,7 +1913,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       return { next: { ...previous, staff: previous.staff.map((item) => item.id === id ? { ...item, suspended, onDuty: suspended ? false : item.onDuty } : item) }, actor, action: `${suspended ? 'suspended' : 'reactivated'} the account of ${member.name}`, department: member.department }
     })
     notify(suspended ? 'Account suspended' : 'Account reactivated', 'info')
-  }, [actorName, commit, notify])
+  }, [actorName, commit, notify, can])
 
   const setDepartmentServices = useCallback((id: DepartmentId, services: string[]) => {
     const actor = actorName('Administrator')
@@ -2307,15 +2309,17 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
   }, [can, commit, notify])
 
   const saveDepartment = useCallback((department: Department) => {
+    if (!can('manage')) { notify('Only the administrator can do this', 'warning'); return }
     const actor = actorName('Administrator')
     commit((previous) => {
       const exists = previous.departments.some((item) => item.id === department.id)
       return { next: { ...previous, departments: exists ? previous.departments.map((item) => item.id === department.id ? department : item) : [...previous.departments, department] }, actor, action: `${exists ? 'updated' : 'added'} the ${department.name} department`, department: department.id }
     })
     notify('Department saved')
-  }, [actorName, commit, notify])
+  }, [actorName, commit, notify, can])
 
   const removeDepartment = useCallback((id: DepartmentId) => {
+    if (!can('manage')) { notify('Only the administrator can do this', 'warning'); return }
     const actor = actorName('Administrator')
     const current = stateRef.current
     const inUse = current.patients.some((patient) => patient.department === id && patient.status !== 'discharged') || current.staff.some((member) => member.department === id) || current.wards.some((ward) => ward.department === id)
@@ -2327,7 +2331,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
         : { next: { ...previous, departments: previous.departments.filter((item) => item.id !== id) }, actor, action: `removed the ${department.name} department`, department: id }
     })
     notify(inUse ? 'Department has patients, staff or wards, so it was deactivated instead of removed' : 'Department removed', inUse ? 'warning' : 'info')
-  }, [actorName, commit, notify])
+  }, [actorName, commit, notify, can])
 
   /** The administrator, or the laboratory / imaging head for their own catalogue. */
   const canEditCatalogue = useCallback((kind: InvestigationItem['kind']) => can('manage') || can(kind === 'Imaging' ? 'imaging-catalogue' : 'lab-catalogue'), [can])
@@ -2354,15 +2358,17 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
   }, [actorName, commit, notify, canEditCatalogue])
 
   const saveProvider = useCallback((provider: ExternalProvider) => {
+    if (!can('manage')) { notify('Only the administrator can do this', 'warning'); return }
     const actor = actorName('Administrator')
     commit((previous) => {
       const exists = previous.providers.some((item) => item.id === provider.id)
       return { next: { ...previous, providers: exists ? previous.providers.map((item) => item.id === provider.id ? provider : item) : [...previous.providers, provider] }, actor, action: `${exists ? 'updated' : 'added'} external provider ${provider.name}`, department: 'laboratory' }
     })
     notify('Provider saved')
-  }, [actorName, commit, notify])
+  }, [actorName, commit, notify, can])
 
   const removeProvider = useCallback((id: string) => {
+    if (!can('manage')) { notify('Only the administrator can do this', 'warning'); return }
     const actor = actorName('Administrator')
     commit((previous) => {
       const provider = previous.providers.find((item) => item.id === id)
@@ -2373,7 +2379,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
         : { next: { ...previous, providers: previous.providers.filter((item) => item.id !== id) }, actor, action: `removed external provider ${provider.name}`, department: 'laboratory' }
     })
     notify('Provider updated', 'info')
-  }, [actorName, commit, notify])
+  }, [actorName, commit, notify, can])
 
   const requestAccess = useCallback((input: { name: string; roleId: RoleId; department: DepartmentId; specialty: string; email: string; grade?: Grade; residentYear?: number; level?: string; unlock?: UnlockSecret }) => {
     commit((previous) => {
@@ -2386,6 +2392,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
   }, [commit, notify])
 
   const approveStaff = useCallback((id: string) => {
+    if (!can('manage')) { notify('Only the administrator can do this', 'warning'); return }
     const actor = actorName('Administrator')
     commit((previous) => {
       const member = previous.staff.find((item) => item.id === id)
@@ -2393,7 +2400,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       return { next: { ...previous, staff: previous.staff.map((item) => item.id === id ? { ...item, status: 'Active', pager: item.pager === '—' ? `PG-${String(4100 + previous.staff.length)}` : item.pager } : item) }, actor, action: `approved the account of ${member.name}`, department: member.department }
     })
     notify('Account approved')
-  }, [actorName, commit, notify])
+  }, [actorName, commit, notify, can])
 
   const assignPosition = useCallback((staffId: string, position: PositionId, until?: string, note?: string) => {
     const actor = actorName('Administrator')
@@ -2420,13 +2427,14 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
   }, [actorName, can, commit, notify])
 
   const setStaffPermissions = useCallback((id: string, list: Permission[]) => {
+    if (!can('manage')) { notify('Only the administrator can do this', 'warning'); return }
     const actor = actorName('Administrator')
     commit((previous) => {
       const member = previous.staff.find((item) => item.id === id)
       if (!member) return null
       return { next: { ...previous, staff: previous.staff.map((item) => item.id === id ? { ...item, permissions: list } : item) }, actor, action: `changed the access of ${member.name}`, department: member.department }
     })
-  }, [actorName, commit])
+  }, [actorName, commit, can, notify])
 
   const saveFormularyItem = useCallback((item: FormularyItem) => {
     const actor = actorName('Pharmacy team')
