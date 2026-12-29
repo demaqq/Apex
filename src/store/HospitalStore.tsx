@@ -436,6 +436,27 @@ function loadSessionDepartment(): DepartmentId | null {
   return value ? value as DepartmentId : null
 }
 
+/**
+ * Allergies after a triage evaluation. Allergies already on the record are never dropped: a returning patient's
+ * recorded allergy stays when the triage field is left blank, and newly entered ones are added to it.
+ */
+const triageAllergies = (recorded: string[], entered: string[]) => {
+  const known = recorded.filter((item) => !/no known|not yet/i.test(item))
+  const added = entered.filter((item) => !/no known|not yet/i.test(item) && !known.some((other) => other.toLowerCase() === item.toLowerCase()))
+  const all = [...known, ...added]
+  return all.length ? all : ['No known allergies']
+}
+
+/** A specimen label no other order carries, so one tube cannot be matched to another patient's result. */
+const newSpecimenId = (orders: ClinicalOrder[]) => {
+  const used = new Set(orders.flatMap((item) => item.specimen ? [item.specimen.id] : []))
+  for (let tries = 0; tries < 50; tries++) {
+    const id = `SP-${Math.floor(1000 + Math.random() * 9000)}`
+    if (!used.has(id)) return id
+  }
+  return `SP-${Date.now().toString(36).toUpperCase()}`
+}
+
 const makeId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
 /** Shared system: two computers can reach the same next number at the same moment, so each number gets a few letters of its own. */
 const numberTail = () => CLOUD ? `-${makeJoinCode().slice(0, 4)}` : ''
@@ -468,7 +489,8 @@ export const ROLE_PERMISSIONS: Record<RoleId, Permission[]> = {
   coordinator: ['transfer', 'notes', 'beds', 'records-export'],
   administrator: ['manage'],
   provider: ['pricing'],
-  intern: ['notes', 'clinical-notes', 'vitals', 'prescribe', 'refer'],
+  // Interns (foundation doctors) evaluate patients at triage: history, observations, examination and allergies.
+  intern: ['triage', 'notes', 'clinical-notes', 'vitals', 'prescribe', 'refer'],
   pharmacist: ['dispense', 'notes'],
   receptionist: ['register'],
   theatre: ['theatre', 'anaesthesia', 'notes', 'clinical-notes', 'vitals'],
@@ -1485,7 +1507,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       const stages = stagesFor(order)
       const next = Math.min(toStage ?? orderStage(order) + 1, stages.length - 1)
       const status = statusForStage(order, next)
-      const specimen = order.kind === 'Laboratory' && !order.externalProviderId && next === 1 ? { id: `SP-${Math.floor(1000 + Math.random() * 9000)}`, type: specimenOf(order, previous.investigations), collectedBy: actor, collectedAt: new Date().toISOString() } : order.specimen
+      const specimen = order.kind === 'Laboratory' && !order.externalProviderId && next === 1 ? { id: newSpecimenId(previous.orders), type: specimenOf(order, previous.investigations), collectedBy: actor, collectedAt: new Date().toISOString() } : order.specimen
       return {
         next: {
           ...previous,
@@ -1524,7 +1546,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       // Clinicians read the impression first; the findings stay in the report.
       const summary = imaging ? comment : labSummary(rows, comment)
       const acquired = imaging && !outside ? order.acquired ?? { by: actor, at: now } : undefined
-      const specimen = order.specimen ?? (outside || imaging ? undefined : { id: `SP-${Math.floor(1000 + Math.random() * 9000)}`, type: specimenOf(order, previous.investigations), collectedBy: actor, collectedAt: now, received: true })
+      const specimen = order.specimen ?? (outside || imaging ? undefined : { id: newSpecimenId(previous.orders), type: specimenOf(order, previous.investigations), collectedBy: actor, collectedAt: now, received: true })
       const step = outside ? 'result entered' : verify ? 'verified' : 'awaiting verification'
       return {
         next: {
@@ -1589,6 +1611,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
   }, [actorName, commit, notify])
 
   const completeTriage = useCallback((patientId: string, input: { vitals: Vitals; esi: Patient['esi']; history: string; impression: string; allergies: string[]; department: DepartmentId }) => {
+    if (denied(['triage'], 'triage patients')) return
     const actor = actorName('Triage team')
     commit((previous) => {
       const patient = previous.patients.find((item) => item.id === patientId)
@@ -1599,7 +1622,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
           ...previous,
           patients: withTimeline(previous.patients, patientId, { type: 'triage', title: `Triaged ESI ${input.esi}`, detail: `${input.impression}. ${input.history}`.trim(), author: actor, department: input.department }, {
             vitals: input.vitals, observations: [set], esi: input.esi, status: 'waiting', department: input.department, history: input.history || patient.history,
-            allergies: input.allergies.length ? input.allergies : ['No known allergies'], complaint: input.impression || patient.complaint,
+            allergies: triageAllergies(patient.allergies, input.allergies), complaint: input.impression || patient.complaint,
             ...(patient.visit?.type === 'OPD' && input.esi >= 3
               ? { location: `${unitName(input.department)} OPD · waiting`, visit: { ...patient.visit, department: input.department, opd: 'Waiting' as const } }
               : { location: input.esi <= 2 ? 'ED priority queue' : 'Waiting Room A', ...(patient.visit?.type === 'OPD' ? { department: 'emergency', visit: { ...patient.visit, type: 'Emergency' as const, department: 'emergency' } } : {}) }),
@@ -1609,7 +1632,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       }
     })
     notify('Triage complete — patient is waiting for a doctor')
-  }, [actorName, commit, notify])
+  }, [actorName, commit, denied, notify])
 
   const receptionCheckIn = useCallback((input: CheckInInput) => {
     const actor = actorName('Reception')
@@ -1646,7 +1669,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       const status: Patient['status'] = !cleared ? 'awaiting-payment' : investigationOnly ? 'waiting' : 'awaiting-triage'
       const location = !cleared ? 'Reception · cashier' : investigationOnly ? 'Diagnostics waiting area' : 'Triage waiting area'
       const base: Patient = existing ?? {
-        id: patientId, mrn: newMrn(stateRef.current.patients), name: (input.name ?? '').trim(), age: input.age ?? 0, sex: input.sex ?? 'Female',
+        id: patientId, mrn: newMrn(previous.patients), name: (input.name ?? '').trim(), age: input.age ?? 0, sex: input.sex ?? 'Female',
         pronouns: input.sex === 'Female' ? 'she/her' : input.sex === 'Male' ? 'he/him' : 'they/them', complaint: input.complaint.trim(), history: 'Awaiting triage assessment.',
         allergies: ['Not yet recorded'], arrival: now, esi: 3, riskFactors: [], resources: 0, vitals: { hr: 0, rr: 0, spo2: 0, bpSys: 0, bpDia: 0, temp: 0, gcs: 15, pain: 0 },
         department: department.id, location, status, encounterType: 'outpatient', assignedTo: 'Unassigned', timeline: [],
@@ -1984,9 +2007,20 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
 
   const recordPayment = useCallback((invoiceId: string, method: NonNullable<Invoice['payments']>[number]['method'], amount: number) => {
     const actor = actorName('Billing office')
+    /** Why this payment cannot be recorded: an invoice already settled, an insurer paid twice, or more than the patient still owes. */
+    const problem = (invoice: Invoice | undefined) => {
+      if (!invoice || !(amount > 0)) return 'Enter an amount'
+      if (invoice.status === 'Paid') return `${invoice.id} is already paid`
+      const earlier = invoice.payments ?? []
+      if (method === 'Insurer') return earlier.some((pay) => pay.method === 'Insurer') ? 'The insurer settlement is already recorded' : null
+      const owed = invoiceTotals(invoice).patientPayable - earlier.filter((pay) => pay.method !== 'Insurer').reduce((sum, pay) => sum + pay.amount, 0)
+      return amount > owed + 0.005 ? `That is more than the ${formatMoney(Math.max(0, owed), invoice.currency)} the patient still owes` : null
+    }
+    const blocked = problem(stateRef.current.invoices.find((item) => item.id === invoiceId))
+    if (blocked) { notify(blocked, 'warning'); return }
     commit((previous) => {
       const invoice = previous.invoices.find((item) => item.id === invoiceId)
-      if (!invoice || amount <= 0) return null
+      if (!invoice || problem(invoice)) return null
       const payments = [...(invoice.payments ?? []), { at: new Date().toISOString(), by: actor, method, amount }]
       const totals = invoiceTotals(invoice)
       const paidByPatient = payments.filter((pay) => pay.method !== 'Insurer').reduce((sum, pay) => sum + pay.amount, 0)
@@ -1999,17 +2033,34 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
 
   const generateInvoice = useCallback((patientId: string) => {
     const actor = actorName('Billing office')
+    /**
+     * What is not billed yet in this episode. An order or procedure already on one of the patient's invoices since they
+     * arrived (and not refunded) is left out, so is a second consultation, and the room is billed at most once a day.
+     */
+    const unbilled = (current: HospitalState, patient: Patient) => {
+      const earlier = current.invoices.filter((item) => item.patientId === patient.id && !item.refund && item.issuedAt >= patient.arrival)
+      const billed = new Set(earlier.flatMap((item) => item.items.map((line) => line.code)))
+      const consulted = earlier.some((item) => item.items.some((line) => line.category === 'Consultation'))
+      const roomToday = earlier.some((item) => Date.now() - new Date(item.issuedAt).getTime() < 86_400_000 && item.items.some((line) => line.code === 'SV-04'))
+      const price = (id: string, fallback: number) => current.services.find((item) => item.id === id && item.active)?.price ?? fallback
+      const tariff: Record<string, number> = { Laboratory: 85, Imaging: 420, Medication: 35, Procedure: 650, Physiotherapy: 110, Nutrition: 70, 'Blood bank': 480 }
+      return { earlier, items: [
+        ...(consulted ? [] : [{ id: makeId('b'), description: 'Consultation', code: 'SV-01', category: 'Consultation', quantity: 1, unitPrice: price(patient.department === 'emergency' ? 'SV-03' : 'SV-02', 320) }]),
+        ...current.orders.filter((order) => order.patientId === patientId && !billed.has(order.id)).map((order) => ({ id: makeId('b'), description: `${order.kind}: ${order.title}${order.externalProviderId ? ' (referred)' : ''}`, code: order.id, category: order.kind, quantity: 1, unitPrice: current.investigations.find((item) => item.name === order.title.split(' — ')[0])?.price ?? tariff[order.kind] ?? 100 })),
+        ...((['admitted', 'observation'].includes(patient.status) || patient.encounterType === 'inpatient') && !roomToday ? [{ id: makeId('b'), description: 'Room and nursing (per day)', code: 'SV-04', category: 'Room & nursing', quantity: 1, unitPrice: price('SV-04', 850) }] : []),
+        ...current.theatreCases.filter((item) => item.patientId === patientId && !billed.has(item.id)).map((item) => ({ id: makeId('b'), description: `Procedure: ${item.procedure}`, code: item.id, category: 'Procedure', quantity: 1, unitPrice: price('SV-07', 4200) })),
+      ] }
+    }
+    const now = stateRef.current.patients.find((item) => item.id === patientId)
+    if (now) {
+      const { earlier, items } = unbilled(stateRef.current, now)
+      if (!items.length) { notify(`Nothing new to bill for ${now.name}: everything is already on ${earlier.map((item) => item.id).join(', ')}`, 'warning'); return }
+    }
     commit((previous) => {
       const patient = previous.patients.find((item) => item.id === patientId)
       if (!patient) return null
-      const price = (id: string, fallback: number) => previous.services.find((item) => item.id === id && item.active)?.price ?? fallback
-      const tariff: Record<string, number> = { Laboratory: 85, Imaging: 420, Medication: 35, Procedure: 650, Physiotherapy: 110, Nutrition: 70, 'Blood bank': 480 }
-      const items = [
-        { id: makeId('b'), description: 'Consultation', code: 'SV-01', category: 'Consultation', quantity: 1, unitPrice: price(patient.department === 'emergency' ? 'SV-03' : 'SV-02', 320) },
-        ...previous.orders.filter((order) => order.patientId === patientId).map((order) => ({ id: makeId('b'), description: `${order.kind}: ${order.title}${order.externalProviderId ? ' (referred)' : ''}`, code: order.id, category: order.kind, quantity: 1, unitPrice: previous.investigations.find((item) => item.name === order.title.split(' — ')[0])?.price ?? tariff[order.kind] ?? 100 })),
-        ...((['admitted', 'observation'].includes(patient.status) || patient.encounterType === 'inpatient') ? [{ id: makeId('b'), description: 'Room and nursing (per day)', code: 'SV-04', category: 'Room & nursing', quantity: 1, unitPrice: price('SV-04', 850) }] : []),
-        ...previous.theatreCases.filter((item) => item.patientId === patientId).map((item) => ({ id: makeId('b'), description: `Procedure: ${item.procedure}`, code: item.id, category: 'Procedure', quantity: 1, unitPrice: price('SV-07', 4200) })),
-      ]
+      const { items } = unbilled(previous, patient)
+      if (!items.length) return null
       const subtotal = items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0)
       const insured = Boolean(patient.insurance && patient.insurance !== 'Self-pay')
       const id = nextNumber(previous.invoices.map((item) => item.id), 'INV', 24000)
@@ -2031,6 +2082,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
   }, [actorName, commit, notify])
 
   const createStaff = useCallback((input: NewStaff) => {
+    if (!can('manage')) { notify('Only the administrator can do this', 'warning'); return }
     const actor = actorName('Administrator')
     commit((previous) => {
       const id = nextNumber(previous.staff.map((item) => item.id), 'ST', 0).replace(/ST-(\d)$/, 'ST-0$1')
@@ -2039,9 +2091,10 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       return { next: { ...previous, staff: [...previous.staff, member] }, actor, action: `created an account for ${member.name}`, department: member.department }
     })
     notify('Staff account created')
-  }, [actorName, commit, notify])
+  }, [actorName, commit, notify, can])
 
   const setStaffSuspended = useCallback((id: string, suspended: boolean) => {
+    if (!can('manage')) { notify('Only the administrator can do this', 'warning'); return }
     const actor = actorName('Administrator')
     commit((previous) => {
       const member = previous.staff.find((item) => item.id === id)
@@ -2049,7 +2102,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       return { next: { ...previous, staff: previous.staff.map((item) => item.id === id ? { ...item, suspended, onDuty: suspended ? false : item.onDuty } : item) }, actor, action: `${suspended ? 'suspended' : 'reactivated'} the account of ${member.name}`, department: member.department }
     })
     notify(suspended ? 'Account suspended' : 'Account reactivated', 'info')
-  }, [actorName, commit, notify])
+  }, [actorName, commit, notify, can])
 
   const setDepartmentServices = useCallback((id: DepartmentId, services: string[]) => {
     const actor = actorName('Administrator')
@@ -2145,7 +2198,8 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
     if (!can('pricing')) return
     commit((previous) => {
       const invoice = previous.platformInvoices.find((item) => item.id === id)
-      if (!invoice) return null
+      // Only an open invoice can be confirmed, and only a reported payment can be turned down (a second press changes nothing).
+      if (!invoice || !(received ? ['Issued', 'Payment review'] : ['Payment review']).includes(invoice.status)) return null
       const now = new Date().toISOString()
       const platformInvoices = previous.platformInvoices.map((item) => item.id === id ? (received ? { ...item, status: 'Paid' as const, confirmedAt: now } : { ...item, status: 'Issued' as const, note: 'Payment not found — please check the reference and pay again.' }) : item)
       if (invoice.tenantId) {
@@ -2462,15 +2516,17 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
   }, [can, commit, notify])
 
   const saveDepartment = useCallback((department: Department) => {
+    if (!can('manage')) { notify('Only the administrator can do this', 'warning'); return }
     const actor = actorName('Administrator')
     commit((previous) => {
       const exists = previous.departments.some((item) => item.id === department.id)
       return { next: { ...previous, departments: exists ? previous.departments.map((item) => item.id === department.id ? department : item) : [...previous.departments, department] }, actor, action: `${exists ? 'updated' : 'added'} the ${department.name} department`, department: department.id }
     })
     notify('Department saved')
-  }, [actorName, commit, notify])
+  }, [actorName, commit, notify, can])
 
   const removeDepartment = useCallback((id: DepartmentId) => {
+    if (!can('manage')) { notify('Only the administrator can do this', 'warning'); return }
     const actor = actorName('Administrator')
     const current = stateRef.current
     const inUse = Boolean(current.serverCounts?.here[id]) || current.patients.some((patient) => patient.department === id && patient.status !== 'discharged') || current.staff.some((member) => member.department === id) || current.wards.some((ward) => ward.department === id)
@@ -2482,7 +2538,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
         : { next: { ...previous, departments: previous.departments.filter((item) => item.id !== id) }, actor, action: `removed the ${department.name} department`, department: id }
     })
     notify(inUse ? 'Department has patients, staff or wards, so it was deactivated instead of removed' : 'Department removed', inUse ? 'warning' : 'info')
-  }, [actorName, commit, notify])
+  }, [actorName, commit, notify, can])
 
   /** The administrator, or the laboratory / imaging head for their own catalogue. */
   const canEditCatalogue = useCallback((kind: InvestigationItem['kind']) => can('manage') || can(kind === 'Imaging' ? 'imaging-catalogue' : 'lab-catalogue'), [can])
@@ -2509,15 +2565,17 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
   }, [actorName, commit, notify, canEditCatalogue])
 
   const saveProvider = useCallback((provider: ExternalProvider) => {
+    if (!can('manage')) { notify('Only the administrator can do this', 'warning'); return }
     const actor = actorName('Administrator')
     commit((previous) => {
       const exists = previous.providers.some((item) => item.id === provider.id)
       return { next: { ...previous, providers: exists ? previous.providers.map((item) => item.id === provider.id ? provider : item) : [...previous.providers, provider] }, actor, action: `${exists ? 'updated' : 'added'} external provider ${provider.name}`, department: 'laboratory' }
     })
     notify('Provider saved')
-  }, [actorName, commit, notify])
+  }, [actorName, commit, notify, can])
 
   const removeProvider = useCallback((id: string) => {
+    if (!can('manage')) { notify('Only the administrator can do this', 'warning'); return }
     const actor = actorName('Administrator')
     commit((previous) => {
       const provider = previous.providers.find((item) => item.id === id)
@@ -2528,7 +2586,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
         : { next: { ...previous, providers: previous.providers.filter((item) => item.id !== id) }, actor, action: `removed external provider ${provider.name}`, department: 'laboratory' }
     })
     notify('Provider updated', 'info')
-  }, [actorName, commit, notify])
+  }, [actorName, commit, notify, can])
 
   const requestAccess = useCallback((input: { name: string; roleId: RoleId; department: DepartmentId; specialty: string; email: string; grade?: Grade; residentYear?: number; level?: string; unlock?: UnlockSecret }) => {
     commit((previous) => {
@@ -2541,6 +2599,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
   }, [commit, notify])
 
   const approveStaff = useCallback((id: string) => {
+    if (!can('manage')) { notify('Only the administrator can do this', 'warning'); return }
     const actor = actorName('Administrator')
     commit((previous) => {
       const member = previous.staff.find((item) => item.id === id)
@@ -2548,7 +2607,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       return { next: { ...previous, staff: previous.staff.map((item) => item.id === id ? { ...item, status: 'Active', pager: item.pager === '—' ? `PG-${String(4100 + previous.staff.length)}` : item.pager } : item) }, actor, action: `approved the account of ${member.name}`, department: member.department }
     })
     notify('Account approved')
-  }, [actorName, commit, notify])
+  }, [actorName, commit, notify, can])
 
   const assignPosition = useCallback((staffId: string, position: PositionId, until?: string, note?: string) => {
     const actor = actorName('Administrator')
@@ -2575,13 +2634,14 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
   }, [actorName, can, commit, notify])
 
   const setStaffPermissions = useCallback((id: string, list: Permission[]) => {
+    if (!can('manage')) { notify('Only the administrator can do this', 'warning'); return }
     const actor = actorName('Administrator')
     commit((previous) => {
       const member = previous.staff.find((item) => item.id === id)
       if (!member) return null
       return { next: { ...previous, staff: previous.staff.map((item) => item.id === id ? { ...item, permissions: list } : item) }, actor, action: `changed the access of ${member.name}`, department: member.department }
     })
-  }, [actorName, commit])
+  }, [actorName, commit, can, notify])
 
   const saveFormularyItem = useCallback((item: FormularyItem) => {
     const actor = actorName('Pharmacy team')

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Activity, AlertTriangle, ArrowLeft, ArrowRight, BedDouble, Check, ClipboardPlus, FileCheck2, HeartPulse, Info, Network, Send, Stethoscope } from 'lucide-react'
 import { calculateEsi, commonRisks, esiLabels } from '../data'
-import { stagesFor } from '../lib/clinical'
+import { implausibleVitals, stagesFor } from '../lib/clinical'
 import { useHospital } from '../store/HospitalStore'
 import type { ClinicalOrder, DepartmentId, Patient, Priority, Referral, Vitals } from '../types'
 import { Button, EsiBadge, Modal } from './ui'
@@ -48,11 +48,13 @@ export function TriageModal({ open, onClose, onCreated }: { open: boolean; onClo
       setError('Enter the patient name, a valid age and presenting complaint.')
       return
     }
+    if (step === 2 && implausibleVitals(vitals).length) { setError(`Check the ${implausibleVitals(vitals).join(', ')}: the value is outside a possible range.`); return }
     setError('')
     setStep((value) => Math.min(3, value + 1))
   }
 
   const submit = () => {
+    if (implausibleVitals(vitals).length) { setError(`Check the ${implausibleVitals(vitals).join(', ')}: the value is outside a possible range.`); return }
     if (finalEsi !== suggestion.esi && !overrideReason.trim()) {
       setError('Document a clinical reason when overriding the suggested acuity.')
       return
@@ -121,8 +123,14 @@ export function RetriageModal({ patient, open, onClose }: { patient: Patient; op
   const [vitals, setVitals] = useState(patient.vitals)
   const [esi, setEsi] = useState<Patient['esi']>(patient.esi)
   const [reason, setReason] = useState('')
+  const [error, setError] = useState('')
   const suggestion = useMemo(() => calculateEsi(vitals, patient.complaint, patient.resources, patient.riskFactors), [vitals, patient])
-  useEffect(() => { if (open) { setVitals(patient.vitals); setEsi(patient.esi); setReason('') } }, [open, patient])
+  useEffect(() => { if (open) { setVitals(patient.vitals); setEsi(patient.esi); setReason(''); setError('') } }, [open, patient])
+  const save = () => {
+    const wrong = implausibleVitals(vitals)
+    if (wrong.length) { setError(`Check the ${wrong.join(', ')}: the value is outside a possible range.`); return }
+    retriage(patient.id, vitals, esi, reason); onClose()
+  }
   const update = (key: keyof Vitals, value: number) => setVitals((previous) => ({ ...previous, [key]: value }))
   return <Modal open={open} onClose={onClose} title={`Reassess ${patient.name}`} subtitle={`${patient.mrn} · Current acuity ESI ${patient.esi}`} size="lg">
     <div className="retriage-layout">
@@ -138,7 +146,8 @@ export function RetriageModal({ patient, open, onClose }: { patient: Patient; op
       </div>
       <div className="retriage-decision"><span>Suggested from latest observations</span><EsiBadge level={suggestion.esi} /><label className="form-field"><span>Final ESI</span><select value={esi} onChange={(event) => setEsi(Number(event.target.value) as Patient['esi'])}>{[1, 2, 3, 4, 5].map((level) => <option key={level} value={level}>ESI {level} · {esiLabels[level].name}</option>)}</select></label><label className="form-field"><span>Reassessment rationale</span><textarea rows={3} value={reason} onChange={(event) => setReason(event.target.value)} placeholder="Clinical change, response to treatment or override rationale…" /></label></div>
     </div>
-    <div className="modal-footer"><Button variant="ghost" onClick={onClose}>Cancel</Button><Button onClick={() => { retriage(patient.id, vitals, esi, reason); onClose() }}>Save reassessment<Check size={17} /></Button></div>
+    {error && <div className="inline-error" role="alert"><AlertTriangle size={16} />{error}</div>}
+    <div className="modal-footer"><Button variant="ghost" onClick={onClose}>Cancel</Button><Button onClick={save}>Save reassessment<Check size={17} /></Button></div>
   </Modal>
 }
 

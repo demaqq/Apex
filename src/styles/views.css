@@ -58,7 +58,7 @@ td.row-actions > * + * { margin-left: 6px; }
 button.person-cell:hover b { color: var(--teal); }
 
 /* ---------- Work cards (queues, visits) ---------- */
-.card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; }
+.card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap: 14px; }
 .card-grid > .panel { grid-column: 1 / -1; }
 .work-card { display: flex; flex-direction: column; gap: 12px; padding: 16px; border: 1px solid var(--line-soft); border-left: 3px solid var(--line-soft); border-radius: 11px; background: var(--paper); box-shadow: var(--shadow); }
 .work-card.priority-stat { border-left-color: #ef4444; }

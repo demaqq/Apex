@@ -25,7 +25,7 @@ export const NAV_SECTIONS: Array<{ label: string; items: NavItem[] }> = [
     { to: '/specialty', label: 'Department dashboard', page: 'Department dashboard', icon: Stethoscope, roles: ['physician', 'consultant', 'intern', 'nurse'], key: 'y', specialty: true },
     { to: '/front-desk', label: 'Reception', page: 'Reception & billing', icon: UserPlus, roles: ['receptionist', 'billing'], key: 'n' },
     { to: '/opd', label: 'OPD clinics', page: 'Outpatient clinics (OPD)', icon: DoorOpen, roles: ['physician', 'consultant', 'intern', 'nurse', 'receptionist', 'coordinator'], key: 'u' },
-    { to: '/triage', label: 'Triage', page: 'Triage & waiting room', icon: Activity, roles: ['physician', 'nurse', 'consultant'], key: 't' },
+    { to: '/triage', label: 'Triage', page: 'Triage & waiting room', icon: Activity, roles: ['physician', 'nurse', 'consultant', 'intern'], key: 't' },
     { to: '/patients', label: 'Patients', page: 'Patient records', icon: UsersRound, roles: [...CLINICIANS, 'coordinator', 'diagnostics', 'radiographer', 'laboratory', 'pharmacist', 'theatre', 'allied'], key: 'p' },
     { to: '/review', label: 'Notes to review', page: 'Notes to review', icon: FilePenLine, roles: ['consultant', 'physician', 'intern'] },
     { to: '/teaching', label: 'Teaching & assessment', page: 'Teaching & assessment', icon: GraduationCap, roles: ['physician', 'consultant', 'intern', 'nurse', 'pharmacist', 'laboratory', 'diagnostics', 'radiographer', 'administrator'], key: 'e' },
