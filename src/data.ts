@@ -278,6 +278,14 @@ export const roleProfiles: Record<RoleId, RoleProfile> = {
   },
 }
 
+const demoProfiles = { ...roleProfiles }
+/** Shared system: the workspace of a role carries the signed-in person's own name, department and shift instead of the demo person's. */
+export function setSignedInPerson(role: RoleId, person: { name: string; id: string; department?: DepartmentId; shift?: string; role?: string } | null) {
+  const base = demoProfiles[role]
+  const words = (person?.name ?? '').replace(/^(dr|prof|mr|mrs|ms|sr)\.?\s+/i, '').replace(/,.*$/, '').trim().split(/\s+/)
+  roleProfiles[role] = person ? { ...base, name: person.name, employeeId: person.id, initials: words.map((word) => word[0]).join('').slice(0, 2).toUpperCase() || '—', department: person.department ?? base.department, shift: person.shift || base.shift, title: person.role || base.title } : base
+}
+
 export const departmentSeed: Department[] = [
   { id: 'emergency', name: 'Emergency Medicine', shortName: 'Emergency', lead: 'Dr. Helena Ward', onCall: 'Dr. Maya Chen', phone: 'x2100', capacity: 34, occupied: 29, targetWait: 15, averageWait: 22, color: '#d86151', zone: 'Level 1 · East', description: '24/7 emergency assessment, resuscitation and acute observation.', services: ['Resuscitation', 'Acute assessment', 'Short-stay observation'] },
   { id: 'cardiology', name: 'Cardiology', shortName: 'Cardiology', lead: 'Prof. David Osei', onCall: 'Dr. Amir Rahman', phone: 'x2240', capacity: 22, occupied: 18, targetWait: 30, averageWait: 26, color: '#5367a8', zone: 'Level 3 · North', description: 'Acute cardiac care, diagnostics and post-intervention monitoring.', services: ['CCU', 'Echocardiography', 'Cardiac catheterisation'] },

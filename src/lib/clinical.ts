@@ -1,6 +1,6 @@
 import { chartAlerts } from './charts'
 import { specialtyFor } from './specialty'
-import type { ClinicalOrder, Consciousness, FormularyItem, OrderKind, OrderStatus, Patient, Prescription, Vitals } from '../types'
+import type { ClinicalOrder, Consciousness, DepartmentId, FormularyItem, OrderKind, OrderStatus, Patient, Prescription, Vitals } from '../types'
 
 /* ---------------- NEWS2 ---------------- */
 
@@ -259,4 +259,20 @@ export function patientAlerts(patient: Patient, orders: ClinicalOrder[]) {
   const allergies = patient.allergies.filter((allergy) => !/no known|not yet/i.test(allergy))
   if (allergies.length) alerts.push({ tone: 'danger', text: `Allergy: ${allergies.join(', ')}` })
   return alerts
+}
+
+/** Minutes from request to report, for everything this department reported in the last 24 hours. Null when there is nothing to measure. */
+export function turnaround(orders: ClinicalOrder[], department: DepartmentId, now = Date.now()) {
+  const groups = new Map<string, number[]>()
+  for (const order of orders) {
+    if (order.department !== department || !order.report) continue
+    const reported = Date.parse(order.report.at)
+    const minutes = Math.round((reported - Date.parse(order.createdAt)) / 60_000)
+    if (now - reported > 86_400_000 || !(minutes >= 0)) continue
+    groups.set(order.title, [...(groups.get(order.title) ?? []), minutes])
+  }
+  const mean = (list: number[]) => Math.round(list.reduce((sum, value) => sum + value, 0) / list.length)
+  const all = [...groups.values()].flat()
+  if (!all.length) return null
+  return { average: mean(all), reported: all.length, tests: [...groups].sort((a, b) => b[1].length - a[1].length).slice(0, 4).map(([title, list]) => ({ title, average: mean(list), count: list.length })) }
 }

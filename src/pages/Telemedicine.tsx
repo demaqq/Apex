@@ -5,6 +5,7 @@ import { Button, Chip, EmptyState, Metric, Modal, PageHeader, Panel, Tabs } from
 import { inviteText, TeleRoom } from '../components/TeleRoom'
 import { watchWaitingRoom } from '../lib/telecall'
 import { averageRating, onDemandQueue, insurerPaid, patientPaid, phqBand, selfHarmFlag, total } from '../lib/telehealth'
+import { CLOUD } from '../lib/cloud'
 import { formatCurrency, formatMoney, formatDateTime, relativeTime } from '../lib/format'
 import { useHospital } from '../store/HospitalStore'
 import type { Appointment, MessageThread } from '../types'
@@ -105,7 +106,8 @@ export default function Telemedicine() {
   return (
     <motion.div className="ops-page" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
       <PageHeader eyebrow="Clinical care · Telemedicine" title="Video consultations" description="Patients see a doctor now or book from the patient portal, pay up front, and fill in their symptoms, medicines and photos before you join. Notes, home vitals, e-prescriptions to their chosen pharmacy and an after-visit summary go straight to the record."
-        actions={<><Button variant="secondary" icon={ExternalLink} onClick={() => copy(portalLink(), 'Patient portal link')}>Patient portal link</Button><Button icon={CalendarPlus} onClick={() => setScheduling({})}>Schedule video visit</Button></>} />
+        actions={<>{!CLOUD && <Button variant="secondary" icon={ExternalLink} onClick={() => copy(portalLink(), 'Patient portal link')}>Patient portal link</Button>}<Button icon={CalendarPlus} onClick={() => setScheduling({})}>Schedule video visit</Button></>} />
+      {CLOUD && <p className="integration-note planned" role="note"><AlertTriangle size={18} /><span>Patients cannot join from their own phone yet in the shared system. Use this page for planning only.</span></p>}
       <div className="metrics-grid">
         <Metric label="On-demand queue" value={queue.length} detail={queue.length ? `Longest wait ${longest} min` : 'No one waiting'} icon={Timer} tone="amber" />
         <Metric label="Booked today" value={today.length} detail={`${today.filter((item) => item.status === 'In progress').length} in progress · ${Object.keys(waiting).length} on their join page`} icon={Video} tone="blue" />

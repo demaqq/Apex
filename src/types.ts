@@ -949,6 +949,8 @@ export interface HospitalState {
   messageThreads: MessageThread[]
   /** SMS sent to patients (confirmations, reminders, replies). */
   smsLog: SmsRecord[]
+  /** Shared system only: counts from the server for the administrator, who never receives patient records. */
+  serverCounts?: { usage: TenantUsage; here: Record<string, number> }
 }
 
 /* ---------- Subscription ---------- */

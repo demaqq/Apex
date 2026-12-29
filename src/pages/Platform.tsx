@@ -1,13 +1,15 @@
 import { useState } from 'react'
 import { motion } from 'framer-motion'
-import { AlertTriangle, Building2, Check, CircleDollarSign, Link2, Plus, Save, Settings2, UsersRound, X } from 'lucide-react'
+import { AlertTriangle, Building2, Check, CircleDollarSign, KeyRound, Link2, Plus, Save, Settings2, UsersRound, X } from 'lucide-react'
 import { Button, Chip, Metric, Modal, PageHeader, Panel, Tabs } from '../components/ui'
 import { ServiceChips } from '../components/NetworkPanel'
 import { DepartmentSwitches } from '../components/PlanBuilder'
 import { departmentSeed } from '../data'
-import { isClinical, lockedOn, MODULE_GROUPS, MODULES, money, moduleById, PACKAGES, periodName, tenantBill, toggleDepartment, toggleModule, unbilledTenants, type Plan } from '../lib/modules'
+import { estimateBill, isClinical, lockedOn, MODULE_GROUPS, MODULES, money, moduleById, PACKAGES, periodName, tenantBill, toggleDepartment, toggleModule, unbilledTenants, type Plan } from '../lib/modules'
 import { LINK_NOTE } from '../lib/network'
 import { formatDate } from '../lib/format'
+import { CLOUD } from '../lib/cloud'
+import { SignInCodeModal } from '../components/SignInCode'
 import { useHospital } from '../store/HospitalStore'
 import type { ModuleId, NetworkFacility, NetworkService, PriceList, SubscriptionStatus, Tenant } from '../types'
 
@@ -85,6 +87,7 @@ function Overview({ onOpen }: { onOpen: (view: View) => void }) {
     <div className="plan-layout">
       <Panel title="Monthly bill by client" action={<Button size="sm" variant="secondary" onClick={() => onOpen('clients')}>Manage clients</Button>}>
         <div className="panel-pad revenue-bars">
+          {!clients.length && <p className="record-hint">No clients yet. New applications arrive under Approvals.</p>}
           {[...clients].sort((a, b) => b.bill.total - a.bill.total).map((client) => (
             <div key={client.tenant.id} className="revenue-row">
               <span><b>{client.name}</b><small>{client.tenant.type} · {client.bill.usage.modules} modules</small></span>
@@ -110,7 +113,7 @@ function Overview({ onOpen }: { onOpen: (view: View) => void }) {
         </Panel>
         <Panel title="Module adoption">
           <div className="panel-pad adoption">
-            {MODULES.map((item) => { const n = clients.filter((c) => !c.off.includes(item.id)).length; return <div key={item.id}><span>{item.name}</span><div className="revenue-track"><i style={{ width: `${(n / clients.length) * 100}%` }} /></div><small>{n}/{clients.length}</small></div> })}
+            {MODULES.map((item) => { const n = clients.filter((c) => !c.off.includes(item.id)).length; return <div key={item.id}><span>{item.name}</span><div className="revenue-track"><i style={{ width: `${(n / Math.max(clients.length, 1)) * 100}%` }} /></div><small>{n}/{clients.length}</small></div> })}
           </div>
         </Panel>
       </div>
@@ -122,6 +125,7 @@ function Clients() {
   const { state } = useHospital()
   const clients = useClients()
   const [editing, setEditing] = useState<string | null>(null)
+  const [codeFor, setCodeFor] = useState<Tenant | null>(null)
   const cur = state.pricing.currency
   return <>
     <Panel title="Subscribed clients" action={<Building2 size={17} className="muted-icon" />}>
@@ -136,14 +140,15 @@ function Clients() {
                 <td className="wrap client-modules">{MODULES.length - off.length}/{MODULES.length}<small>{tenant.departments ? `${tenant.departments.length} departments · ` : ''}{off.length ? `Off: ${off.slice(0, 3).map((id) => moduleById(id).name).join(', ')}${off.length > 3 ? ` +${off.length - 3}` : ''}` : 'Everything'}</small></td>
                 <td className="wrap">{bill.usage.users} staff · {bill.usage.beds} beds<small>{bill.usage.visits.toLocaleString()} visits · {bill.usage.labTests.toLocaleString()} tests · {bill.usage.imagingStudies.toLocaleString()} studies{!off.includes('teaching') ? ` · ${bill.usage.trainees ?? 0} trainees assessed` : ''}</small></td>
                 <td className="num"><b>{money(bill.total, cur)}</b>{tenant.discount > 0 && <small>{tenant.discount}% discount</small>}{status !== 'Active' && <small>{status === 'Trial' ? 'not billed during trial' : status === 'Suspended' ? 'not billed while suspended' : `not live yet · ${status.toLowerCase()}`}</small>}</td>
-                <td className="row-actions"><Button size="sm" variant="secondary" icon={Settings2} onClick={() => setEditing(tenant.id)}>Manage</Button></td>
+                <td className="row-actions">{CLOUD && ['Active', 'Trial'].includes(status) && <Button size="sm" variant="ghost" icon={KeyRound} onClick={() => setCodeFor(tenant)} aria-label={`Administrator code for ${name}`}>Administrator code</Button>}<Button size="sm" variant="secondary" icon={Settings2} onClick={() => setEditing(tenant.id)}>Manage</Button></td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
-      <p className="table-footnote">Each bill is calculated automatically from the client’s switched-on modules, departments and usage with your price list. Usage for this demo facility is counted live from its records.</p>
+      <p className="table-footnote">Each bill is calculated automatically from the client’s switched-on modules, departments and usage with your price list. {CLOUD ? 'Usage is counted by the database from each client’s own records.' : 'Usage for this demo facility is counted live from its records.'}</p>
     </Panel>
+    {codeFor && <SignInCodeModal name={codeFor.application?.contactName ?? codeFor.contact} email={codeFor.application?.email ?? ''} tenantId={codeFor.id} onClose={() => setCodeFor(null)} />}
     {editing && <ClientModal id={editing} onClose={() => setEditing(null)} />}
   </>
 }
@@ -291,7 +296,7 @@ function Approvals() {
   const [fees, setFees] = useState<Record<string, { setup: string; monthly: string; note: string }>>({})
   const cur = state.pricing.currency
   const application = state.settings.subscription === 'Pending approval'
-  const bill = tenantBill(state.tenants.find((item) => item.live)!, state, state.pricing)
+  const bill = estimateBill(state, state.pricing)
   const requests = state.services.filter((item) => item.status === 'Pending approval')
   const payments = state.platformInvoices.filter((item) => item.status === 'Payment review')
   const fee = (id: string) => fees[id] ?? { setup: '50', monthly: '15', note: '' }

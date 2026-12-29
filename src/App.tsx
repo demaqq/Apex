@@ -9,6 +9,8 @@ import { SecurityGuard } from './components/SecurityGuard'
 import AppShell from './components/AppShell'
 import Dashboard from './pages/Dashboard'
 import Login from './pages/Login'
+import { CloudLogin, NotShared, Welcome } from './pages/CloudAccess'
+import { CLOUD } from './lib/cloud'
 import NotFound from './pages/NotFound'
 import { ROLE_HOME, useHospital } from './store/HospitalStore'
 
@@ -60,14 +62,15 @@ export default function App() {
         <Router>
           <Suspense fallback={null}>
             <Routes>
-          <Route path="/login" element={<Login />} />
+          <Route path="/login" element={CLOUD ? <CloudLogin /> : <Login />} />
+          {CLOUD && <Route path="/welcome" element={<Welcome />} />}
           {/* Patients join video visits without an account. */}
-          <Route path="/join" element={<Suspense fallback={null}><JoinVisit /></Suspense>} />
-          <Route path="/join/:code" element={<Suspense fallback={null}><JoinVisit /></Suspense>} />
+          <Route path="/join" element={CLOUD ? <NotShared /> : <Suspense fallback={null}><JoinVisit /></Suspense>} />
+          <Route path="/join/:code" element={CLOUD ? <NotShared /> : <Suspense fallback={null}><JoinVisit /></Suspense>} />
           {/* New clinics and hospitals build a plan and apply, without an account. */}
           <Route path="/plans" element={<Suspense fallback={null}><Plans /></Suspense>} />
           {/* Patient portal: on-demand and booked video visits, payment, summaries, messages. */}
-          <Route path="/care" element={<Suspense fallback={null}><CarePortal /></Suspense>} />
+          <Route path="/care" element={CLOUD ? <NotShared /> : <Suspense fallback={null}><CarePortal /></Suspense>} />
           <Route element={<SecurityGuard><AppShell /></SecurityGuard>}>
             <Route index element={<HomeRedirect />} />
             <Route path="/dashboard" element={<Dashboard />} />

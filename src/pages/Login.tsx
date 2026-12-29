@@ -8,9 +8,8 @@ import { ROLE_HOME, useHospital } from '../store/HospitalStore'
 import { isOn, moduleForRole } from '../lib/modules'
 import { DEFAULT_GRADE, gradeById, GRADES, gradesFor, RESIDENT_YEARS } from '../lib/grades'
 import { PROFESSION_OPTIONS, ROLE_LEVELS } from '../lib/teaching'
-import { createSecret, DEFAULT_SECURITY, lockedFor, recordFailure, verifyAccessKey } from '../lib/security'
+import { createSecret, DEFAULT_SECURITY, lockedFor, recordFailure, SIGNOUT_REASON_KEY, verifyAccessKey } from '../lib/security'
 import { blankUnlock, UnlockFields, unlockProblem } from '../components/UnlockSetup'
-import { SIGNOUT_REASON_KEY } from '../components/SecurityGuard'
 import type { DepartmentId, Grade, RoleId, UnlockSecret } from '../types'
 
 const ROLE_ORDER: RoleId[] = ['physician', 'consultant', 'intern', 'nurse', 'laboratory', 'diagnostics', 'radiographer', 'pharmacist', 'receptionist', 'theatre', 'allied', 'coordinator', 'billing', 'administrator', 'provider']

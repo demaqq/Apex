@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { motion } from 'framer-motion'
-import { AlertTriangle, BedDouble, CalendarCheck, CheckCircle2, DoorOpen, Home, Hourglass, QrCode, Send, Stethoscope, UserRound, UsersRound } from 'lucide-react'
+import { AlertTriangle, BedDouble, CalendarCheck, CheckCircle2, ClipboardPlus, DoorOpen, Home, Hourglass, QrCode, Send, Stethoscope, UserRound, UsersRound } from 'lucide-react'
 import { EPrescribeModal } from '../components/EPrescription'
 import { Button, Chip, DepartmentIcon, EmptyState, EsiBadge, Metric, Modal, PageHeader, Panel, PersonCell } from '../components/ui'
 import { departmentById } from '../data'
@@ -9,11 +9,13 @@ import { useNow } from '../lib/hooks'
 import { BILLING_TONE, opdDepartments } from '../lib/reception'
 import { useHospital, type OpdOutcome } from '../store/HospitalStore'
 import type { DepartmentId, Patient } from '../types'
+import { isOn } from '../lib/modules'
+import { TriageEvaluationModal } from './FrontDesk'
 
 const DOCTORS = ['physician', 'consultant', 'intern']
 
 export default function OpdView() {
-  const { state, profile, currentRole, scoped, opdCall, setSelectedPatientId } = useHospital()
+  const { state, profile, currentRole, scoped, can, opdCall, setSelectedPatientId } = useHospital()
   const now = useNow()
   // Clinicians see their own clinic (plus any clinic holding one of their linked patients); reception and coordinators see all.
   const clinics = opdDepartments(state.departments).filter((clinic) => !scoped || clinic.id === profile?.department || state.patients.some((p) => p.visit?.type === 'OPD' && p.visit.department === clinic.id && p.status !== 'discharged'))
@@ -22,12 +24,15 @@ export default function OpdView() {
   const waitingIn = (dept: string) => state.patients.filter((p) => inClinic(p, dept) && p.visit?.opd === 'Waiting' && p.status !== 'discharged').length
   const [dept, setDept] = useState<DepartmentId>(() => clinics.find((d) => d.id === profile?.department)?.id ?? clinics.slice().sort((a, b) => waitingIn(b.id) - waitingIn(a.id))[0]?.id ?? 'internal-medicine')
   const [finishing, setFinishing] = useState<Patient | null>(null)
+  const [triaging, setTriaging] = useState<Patient | null>(null)
   const department = departmentById(state.departments, dept)
   const rooms = Array.from({ length: state.settings.opdRooms?.[dept] ?? 3 }, (_, i) => `Room ${i + 1}`)
   const queue = state.patients.filter((p) => inClinic(p, dept) && p.status !== 'discharged' && (p.visit?.opd === 'Waiting' || p.visit?.opd === 'With doctor')).sort((a, b) => (a.esi - b.esi) || (a.visit!.checkedInAt.localeCompare(b.visit!.checkedInAt)))
   const waiting = queue.filter((p) => p.visit?.opd === 'Waiting')
   const withDoctor = queue.filter((p) => p.visit?.opd === 'With doctor')
   const atTriage = state.patients.filter((p) => p.visit?.type === 'OPD' && p.visit.department === dept && (p.status === 'awaiting-triage' || p.status === 'awaiting-payment'))
+  // A clinic without an emergency department has no triage page, so everyone waiting for triage is listed here.
+  const toTriage = can('triage') ? state.patients.filter((p) => p.status === 'awaiting-triage' && (inClinic(p, dept) || !isOn(state.settings, 'triage'))).sort((a, b) => a.arrival.localeCompare(b.arrival)) : []
   const seen = state.patients.filter((p) => p.visit?.department === dept && p.visit.opd === 'Seen' && new Date(p.visit.checkedInAt).getTime() >= startOfDay.getTime())
   const isDoctor = DOCTORS.includes(currentRole ?? '')
   const canCall = isDoctor || currentRole === 'nurse'
@@ -45,6 +50,15 @@ export default function OpdView() {
         <Metric label="At reception or triage" value={atTriage.length} detail="Coming to this clinic" icon={UsersRound} tone="blue" />
         <Metric label="Seen today" value={seen.length} detail={`${seen.filter((p) => p.visit?.outcome === 'Admitted').length} admitted`} icon={CheckCircle2} tone="coral" />
       </div>
+
+      {toTriage.length > 0 && <Panel title="Waiting for triage" action={<span className="panel-count">{toTriage.length} waiting</span>}>
+        <div className="table-wrap">
+          <table className="data-table">
+            <thead><tr><th>No.</th><th>Patient</th><th>Reason</th><th className="num">Waiting</th><th aria-label="Actions" /></tr></thead>
+            <tbody>{toTriage.map((patient) => <tr key={patient.id}><td><b className="mono opd-token">{patient.visit?.queueNo ?? '—'}</b></td><td><PersonCell name={patient.name} detail={`${patient.mrn} · ${patient.age} y ${patient.sex[0]}`} onClick={() => setSelectedPatientId(patient.id)} /></td><td className="wrap">{patient.complaint}</td><td className="num">{minutesSince(patient.arrival, now)} min</td><td className="row-actions"><Button size="sm" icon={ClipboardPlus} onClick={() => setTriaging(patient)}>Triage</Button></td></tr>)}</tbody>
+          </table>
+        </div>
+      </Panel>}
 
       <Panel title="Consultation rooms">
         <div className="opd-rooms">
@@ -98,6 +112,7 @@ export default function OpdView() {
         </Panel>
       )}
 
+      {triaging && <TriageEvaluationModal patient={triaging} onClose={() => setTriaging(null)} />}
       {finishing && <FinishVisitModal patient={finishing} onClose={() => setFinishing(null)} />}
     </motion.div>
   )

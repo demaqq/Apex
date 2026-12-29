@@ -1,11 +1,12 @@
-import { useMemo, useState, type FormEvent } from 'react'
-import { ArrowLeft, Check, Clock3, Pencil, Send } from 'lucide-react'
-import { Link } from 'react-router-dom'
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { ArrowLeft, Check, Clock3, KeyRound, Pencil, RefreshCcw, Send } from 'lucide-react'
+import { Link, Navigate, useNavigate } from 'react-router-dom'
 import { Brand, Button, Chip, Panel } from '../components/ui'
 import { BillPanel } from '../components/PlanBill'
 import { PayInvoice } from '../components/Onboarding'
 import { PlanBuilder } from '../components/PlanBuilder'
 import { departmentSeed } from '../data'
+import { CLOUD, CloudError, rpc } from '../lib/cloud'
 import { billFor, expectedUsage, money, moduleById, MODULES, PACKAGES, planFrom, tenantBill, type Plan } from '../lib/modules'
 import { useHospital } from '../store/HospitalStore'
 import type { Tenant } from '../types'
@@ -15,7 +16,9 @@ const SIZES: Array<[keyof Plan['size'], string, string]> = [['users', 'Staff who
 
 /** Public page: a clinic or hospital builds its plan, sees the monthly price and applies. No account needed. */
 export default function Plans() {
-  const { state, applyForPlan } = useHospital()
+  const { state, currentRole, applyForPlan, loadPlans } = useHospital()
+  const [sending, setSending] = useState(false)
+  useEffect(() => { if (CLOUD && !currentRole) loadPlans().catch(() => undefined) }, [currentRole, loadPlans])
   const [plan, setPlan] = useState<Plan>(() => planFrom(PACKAGES[0]))
   const [packageId, setPackageId] = useState(PACKAGES[0].id)
   const [form, setForm] = useState({ name: '', type: PACKAGES[0].type as Tenant['type'], city: '', contactName: '', phone: '', email: '', message: '' })
@@ -38,12 +41,16 @@ export default function Plans() {
     return <label className="form-field"><span>{label}{key in problems && <b> *</b>}</span><input {...props} value={form[key]} maxLength={120} aria-invalid={Boolean(problem)} onChange={(event) => setForm({ ...form, [key]: event.target.value })} />{problem && <small className="field-error">{problem}</small>}</label>
   }
 
-  const submit = (event: FormEvent) => {
+  const submit = async (event: FormEvent) => {
     event.preventDefault()
     setTried(true)
     if (Object.values(problems).some(Boolean)) { setError('Please complete the marked fields.'); return }
-    const code = applyForPlan({ ...form, size: packageId, plan }, editing)
-    if (!code) { setError('Your application could not be sent. Please try again.'); return }
+    setSending(true)
+    let code: string | null = null
+    let problem = 'Your application could not be sent. Please try again.'
+    try { code = await applyForPlan({ ...form, size: packageId, plan }, editing) } catch (failure) { if (failure instanceof CloudError) problem = failure.message }
+    setSending(false)
+    if (!code) { setError(problem); return }
     setError(''); setTried(false); setEditing(undefined); setReference(code); setView('status'); window.scrollTo(0, 0)
   }
 
@@ -55,6 +62,9 @@ export default function Plans() {
     setForm({ name: tenant.name, type: tenant.type, city: tenant.city, contactName: application.contactName, phone: application.phone, email: application.email, message: application.message ?? '' })
     setEditing(application.reference); setView('build'); window.scrollTo(0, 0)
   }
+
+  // The shared system shows one application at a time here; signed-in people have their plan in their workspace.
+  if (CLOUD && currentRole) return <Navigate to="/" replace />
 
   return (
     <main className="plans-page">
@@ -91,7 +101,7 @@ export default function Plans() {
                   <label className="form-field span-2"><span>Anything we should know? <small className="muted-text">optional</small></span><textarea rows={3} maxLength={500} value={form.message} onChange={(event) => setForm({ ...form, message: event.target.value })} /></label>
                 </div>
                 {error && <p className="form-error" role="alert">{error}</p>}
-                <div className="panel-actions"><Button type="submit" icon={Send}>{editing ? 'Send again' : 'Send application'}</Button></div>
+                <div className="panel-actions"><Button type="submit" icon={Send} disabled={sending}>{sending ? 'Sending…' : editing ? 'Send again' : 'Send application'}</Button></div>
                 <p className="record-hint">You pay nothing now. Northstar Cloud reviews your plan first, then sends the invoice for the first month.</p>
               </div>
             </Panel>
@@ -107,8 +117,20 @@ export default function Plans() {
 const STEPS: Array<[string, Tenant['status'][]]> = [['Sent', []], ['Approval', ['Pending approval', 'Setup']], ['Payment', ['Awaiting payment', 'Payment review']], ['Live', ['Active', 'Trial']]]
 
 function Status({ reference, onReference, onChange }: { reference: string; onReference: (value: string) => void; onChange: (tenant: Tenant) => void }) {
-  const { state, payAsApplicant } = useHospital()
+  const { state, payAsApplicant, loadPlans } = useHospital()
+  const navigate = useNavigate()
   const [typed, setTyped] = useState(reference)
+  const [canOpen, setCanOpen] = useState(false)
+  const [busy, setBusy] = useState(CLOUD && Boolean(reference))
+  const [problem, setProblem] = useState('')
+  /** Shared system: runs a request and shows what went wrong, if anything. */
+  const attempt = useCallback(async (work: () => Promise<unknown>) => {
+    setBusy(true); setProblem('')
+    try { await work() } catch (failure) { setProblem(failure instanceof CloudError ? failure.message : 'Please try again in a moment.') } finally { setBusy(false) }
+  }, [])
+  const refresh = useCallback(() => attempt(async () => setCanOpen((await loadPlans(reference)).canOpen)), [attempt, loadPlans, reference])
+  useEffect(() => { if (CLOUD && reference) void refresh() }, [reference, refresh])
+  const openWorkspace = () => attempt(async () => { const code = await rpc<string>('open_workspace', { p_reference: reference }, true); navigate('/welcome', { state: { code } }) })
   const tenant = state.tenants.find((item) => item.application && item.application.reference === reference)
   const invoices = tenant ? state.platformInvoices.filter((item) => item.tenantId === tenant.id) : []
   const step = tenant ? STEPS.findIndex(([, states]) => states.includes(tenant.status)) : -1
@@ -120,7 +142,9 @@ function Status({ reference, onReference, onChange }: { reference: string; onRef
           <label className="form-field"><span>Your reference</span><input className="mono" value={typed} onChange={(event) => setTyped(event.target.value)} placeholder="NC-XXXXXXXX" autoComplete="off" /></label>
           <Button type="submit" variant="secondary">Show</Button>
         </form>
-        {reference && !tenant && <p className="form-error plans-notfound" role="alert">No application with this reference.</p>}
+        {busy && <p className="record-hint plans-notfound" role="status">Checking…</p>}
+        {problem && <p className="form-error plans-notfound" role="alert">{problem}</p>}
+        {reference && !tenant && !busy && !problem && <p className="form-error plans-notfound" role="alert">No application with this reference.</p>}
       </Panel>
       {tenant && <>
         <Panel title={tenant.name} action={<Chip tone={tenant.status === 'Active' ? 'success' : tenant.status === 'Suspended' ? 'danger' : 'warning'}>{tenant.status === 'Setup' ? 'Changes needed' : tenant.status}</Chip>}>
@@ -129,12 +153,15 @@ function Status({ reference, onReference, onChange }: { reference: string; onRef
             {step >= 0 && <ol className="onboarding-steps">{STEPS.map(([label], index) => <li key={label} className={index < step || tenant.status === 'Active' ? 'done' : index === step ? 'current' : ''}><span>{index < step || tenant.status === 'Active' ? <Check size={14} /> : index + 1}</span>{label}</li>)}</ol>}
             {tenant.status === 'Pending approval' && <p><Clock3 size={15} /> Northstar Cloud is reviewing your plan. The invoice for the first month appears here once it is approved.</p>}
             {tenant.status === 'Setup' && <><p><b>Northstar Cloud asks for a change:</b> {tenant.application!.note}</p><div><Button icon={Pencil} onClick={() => onChange(tenant)}>Change my plan</Button></div></>}
-            {tenant.status === 'Active' && <p><b>Payment confirmed.</b> Northstar Cloud will contact {tenant.application!.contactName} with your sign-in details.</p>}
+            {CLOUD && !['Active', 'Trial'].includes(tenant.status) && <div><Button size="sm" variant="secondary" icon={RefreshCcw} disabled={busy} onClick={() => void refresh()}>Check again</Button></div>}
+            {canOpen && <><p><b>Your workspace is ready.</b> Create the administrator account for {tenant.application!.email}. You then add your staff and give each a sign-in code.</p><div><Button icon={KeyRound} disabled={busy} onClick={() => void openWorkspace()}>Create administrator account</Button></div></>}
+            {CLOUD && !busy && !canOpen && ['Active', 'Trial'].includes(tenant.status) && <p><b>Your workspace is open.</b> <Link to="/login" className="link-button">Sign in</Link></p>}
+            {!CLOUD && tenant.status === 'Active' && <p><b>Payment confirmed.</b> Northstar Cloud will contact {tenant.application!.contactName} with your sign-in details.</p>}
             <p className="record-hint">{tenant.departments?.map((id) => departmentSeed.find((item) => item.id === id)?.name).filter(Boolean).join(' · ') || 'No clinical departments'}</p>
             <p className="record-hint">{MODULES.filter((item) => !off.includes(item.id)).map((item) => moduleById(item.id).name).join(' · ')}</p>
           </div>
         </Panel>
-        {invoices.map((invoice) => <Panel key={invoice.id} title={invoice.description}><div className="panel-pad"><PayInvoice invoice={invoice} onPay={(method, payment) => payAsApplicant(reference, invoice.id, method, payment)} /></div></Panel>)}
+        {invoices.map((invoice) => <Panel key={invoice.id} title={invoice.description}><div className="panel-pad"><PayInvoice invoice={invoice} onPay={(method, payment) => void attempt(() => payAsApplicant(reference, invoice.id, method, payment))} /></div></Panel>)}
         {!invoices.length && <BillPanel bill={tenantBill(tenant, state, state.pricing)} currency={state.pricing.currency} title="Your monthly price" collapsed note="Worked out from what you switched on and the numbers you gave." />}
       </>}
     </div>
