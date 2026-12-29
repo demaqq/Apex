@@ -1863,17 +1863,34 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
 
   const generateInvoice = useCallback((patientId: string) => {
     const actor = actorName('Billing office')
+    /**
+     * What is not billed yet in this episode. An order or procedure already on one of the patient's invoices since they
+     * arrived (and not refunded) is left out, so is a second consultation, and the room is billed at most once a day.
+     */
+    const unbilled = (current: HospitalState, patient: Patient) => {
+      const earlier = current.invoices.filter((item) => item.patientId === patient.id && !item.refund && item.issuedAt >= patient.arrival)
+      const billed = new Set(earlier.flatMap((item) => item.items.map((line) => line.code)))
+      const consulted = earlier.some((item) => item.items.some((line) => line.category === 'Consultation'))
+      const roomToday = earlier.some((item) => Date.now() - new Date(item.issuedAt).getTime() < 86_400_000 && item.items.some((line) => line.code === 'SV-04'))
+      const price = (id: string, fallback: number) => current.services.find((item) => item.id === id && item.active)?.price ?? fallback
+      const tariff: Record<string, number> = { Laboratory: 85, Imaging: 420, Medication: 35, Procedure: 650, Physiotherapy: 110, Nutrition: 70, 'Blood bank': 480 }
+      return { earlier, items: [
+        ...(consulted ? [] : [{ id: makeId('b'), description: 'Consultation', code: 'SV-01', category: 'Consultation', quantity: 1, unitPrice: price(patient.department === 'emergency' ? 'SV-03' : 'SV-02', 320) }]),
+        ...current.orders.filter((order) => order.patientId === patientId && !billed.has(order.id)).map((order) => ({ id: makeId('b'), description: `${order.kind}: ${order.title}${order.externalProviderId ? ' (referred)' : ''}`, code: order.id, category: order.kind, quantity: 1, unitPrice: current.investigations.find((item) => item.name === order.title.split(' — ')[0])?.price ?? tariff[order.kind] ?? 100 })),
+        ...((['admitted', 'observation'].includes(patient.status) || patient.encounterType === 'inpatient') && !roomToday ? [{ id: makeId('b'), description: 'Room and nursing (per day)', code: 'SV-04', category: 'Room & nursing', quantity: 1, unitPrice: price('SV-04', 850) }] : []),
+        ...current.theatreCases.filter((item) => item.patientId === patientId && !billed.has(item.id)).map((item) => ({ id: makeId('b'), description: `Procedure: ${item.procedure}`, code: item.id, category: 'Procedure', quantity: 1, unitPrice: price('SV-07', 4200) })),
+      ] }
+    }
+    const now = stateRef.current.patients.find((item) => item.id === patientId)
+    if (now) {
+      const { earlier, items } = unbilled(stateRef.current, now)
+      if (!items.length) { notify(`Nothing new to bill for ${now.name}: everything is already on ${earlier.map((item) => item.id).join(', ')}`, 'warning'); return }
+    }
     commit((previous) => {
       const patient = previous.patients.find((item) => item.id === patientId)
       if (!patient) return null
-      const price = (id: string, fallback: number) => previous.services.find((item) => item.id === id && item.active)?.price ?? fallback
-      const tariff: Record<string, number> = { Laboratory: 85, Imaging: 420, Medication: 35, Procedure: 650, Physiotherapy: 110, Nutrition: 70, 'Blood bank': 480 }
-      const items = [
-        { id: makeId('b'), description: 'Consultation', code: 'SV-01', category: 'Consultation', quantity: 1, unitPrice: price(patient.department === 'emergency' ? 'SV-03' : 'SV-02', 320) },
-        ...previous.orders.filter((order) => order.patientId === patientId).map((order) => ({ id: makeId('b'), description: `${order.kind}: ${order.title}${order.externalProviderId ? ' (referred)' : ''}`, code: order.id, category: order.kind, quantity: 1, unitPrice: previous.investigations.find((item) => item.name === order.title.split(' — ')[0])?.price ?? tariff[order.kind] ?? 100 })),
-        ...((['admitted', 'observation'].includes(patient.status) || patient.encounterType === 'inpatient') ? [{ id: makeId('b'), description: 'Room and nursing (per day)', code: 'SV-04', category: 'Room & nursing', quantity: 1, unitPrice: price('SV-04', 850) }] : []),
-        ...previous.theatreCases.filter((item) => item.patientId === patientId).map((item) => ({ id: makeId('b'), description: `Procedure: ${item.procedure}`, code: item.id, category: 'Procedure', quantity: 1, unitPrice: price('SV-07', 4200) })),
-      ]
+      const { items } = unbilled(previous, patient)
+      if (!items.length) return null
       const subtotal = items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0)
       const insured = Boolean(patient.insurance && patient.insurance !== 'Self-pay')
       const id = nextNumber(previous.invoices.map((item) => item.id), 'INV', 24000)
