@@ -462,7 +462,8 @@ export const ROLE_PERMISSIONS: Record<RoleId, Permission[]> = {
   coordinator: ['transfer', 'notes', 'beds', 'records-export'],
   administrator: ['manage'],
   provider: ['pricing'],
-  intern: ['notes', 'clinical-notes', 'vitals', 'prescribe', 'refer'],
+  // Interns (foundation doctors) evaluate patients at triage: history, observations, examination and allergies.
+  intern: ['triage', 'notes', 'clinical-notes', 'vitals', 'prescribe', 'refer'],
   pharmacist: ['dispense', 'notes'],
   receptionist: ['register'],
   theatre: ['theatre', 'anaesthesia', 'notes', 'clinical-notes', 'vitals'],
@@ -1440,6 +1441,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
   }, [actorName, commit, notify])
 
   const completeTriage = useCallback((patientId: string, input: { vitals: Vitals; esi: Patient['esi']; history: string; impression: string; allergies: string[]; department: DepartmentId }) => {
+    if (denied(['triage'], 'triage patients')) return
     const actor = actorName('Triage team')
     commit((previous) => {
       const patient = previous.patients.find((item) => item.id === patientId)
@@ -1460,7 +1462,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       }
     })
     notify('Triage complete — patient is waiting for a doctor')
-  }, [actorName, commit, notify])
+  }, [actorName, commit, denied, notify])
 
   const receptionCheckIn = useCallback((input: CheckInInput) => {
     const actor = actorName('Reception')
