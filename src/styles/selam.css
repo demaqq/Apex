@@ -1188,6 +1188,8 @@ tr.security-alert td { background: color-mix(in srgb, var(--danger, #dc2626) 5%,
 .portal-rated span { margin-left: 6px; }
 .portal-messages { display: grid; grid-template-columns: 240px 1fr; gap: 12px; align-items: start; }
 .portal-messages > aside { display: grid; gap: 6px; }
+/* A long word or pasted link in a subject or message wraps instead of pushing the page sideways. */
+.portal-messages > *, .tele-inbox > *, .portal-thread, .portal-chat > div { min-width: 0; overflow-wrap: anywhere; }
 .portal-thread { display: grid; gap: 2px; padding: 10px 12px; text-align: left; font: inherit; color: var(--text); border: 1px solid var(--line-soft); border-radius: 10px; background: var(--paper); cursor: pointer; }
 .portal-thread small { color: var(--muted); font-size: 12px; }
 .portal-thread.on { border-color: var(--teal); }
