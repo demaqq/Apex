@@ -416,6 +416,17 @@ function loadSessionDepartment(): DepartmentId | null {
   return value ? value as DepartmentId : null
 }
 
+/**
+ * Allergies after a triage evaluation. Allergies already on the record are never dropped: a returning patient's
+ * recorded allergy stays when the triage field is left blank, and newly entered ones are added to it.
+ */
+const triageAllergies = (recorded: string[], entered: string[]) => {
+  const known = recorded.filter((item) => !/no known|not yet/i.test(item))
+  const added = entered.filter((item) => !known.some((other) => other.toLowerCase() === item.toLowerCase()))
+  const all = [...known, ...added]
+  return all.length ? all : ['No known allergies']
+}
+
 const makeId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
 const nextNumber = (ids: string[], prefix: string, start: number) =>
   `${prefix}-${Math.max(start, ...ids.map((id) => Number(id.replace(`${prefix}-`, '')) || 0)) + 1}`
@@ -1424,7 +1435,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
           ...previous,
           patients: withTimeline(previous.patients, patientId, { type: 'triage', title: `Triaged ESI ${input.esi}`, detail: `${input.impression}. ${input.history}`.trim(), author: actor, department: input.department }, {
             vitals: input.vitals, observations: [set], esi: input.esi, status: 'waiting', department: input.department, history: input.history || patient.history,
-            allergies: input.allergies.length ? input.allergies : ['No known allergies'], complaint: input.impression || patient.complaint,
+            allergies: triageAllergies(patient.allergies, input.allergies), complaint: input.impression || patient.complaint,
             ...(patient.visit?.type === 'OPD' && input.esi >= 3
               ? { location: `${unitName(input.department)} OPD · waiting`, visit: { ...patient.visit, department: input.department, opd: 'Waiting' as const } }
               : { location: input.esi <= 2 ? 'ED priority queue' : 'Waiting Room A', ...(patient.visit?.type === 'OPD' ? { department: 'emergency', visit: { ...patient.visit, type: 'Emergency' as const, department: 'emergency' } } : {}) }),

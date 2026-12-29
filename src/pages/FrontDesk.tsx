@@ -262,7 +262,8 @@ export function TriageEvaluationModal({ patient, onClose }: { patient: Patient; 
   const [obs, setObs] = useState({ hr: '', bpSys: '', bpDia: '', rr: '', temp: '', spo2: '', gcs: '15', pain: '0' })
   const [exam, setExam] = useState('')
   const [impression, setImpression] = useState(patient.complaint)
-  const [allergies, setAllergies] = useState('')
+  // Allergies already on the record (a returning patient) are shown and kept.
+  const [allergies, setAllergies] = useState(() => patient.allergies.filter((item) => !/no known|not yet/i.test(item)).join(', '))
   const [esi, setEsi] = useState<number>(0)
   const [department, setDepartment] = useState<DepartmentId>(patient.department)
   const [error, setError] = useState('')
