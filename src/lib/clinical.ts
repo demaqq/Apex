@@ -149,6 +149,8 @@ export interface PrescribingWarning { level: 'High' | 'Moderate'; text: string }
 /** Allergy, interaction and duplicate-therapy checks for a new medicine. */
 export function prescribingWarnings(med: FormularyItem, patient: Patient, active: Prescription[], formulary: FormularyItem[]): PrescribingWarning[] {
   const warnings: PrescribingWarning[] = []
+  // "Not yet recorded" (or nothing at all) is not the same as "no known allergies": ask before prescribing.
+  if (!patient.allergies.some((allergy) => !/not yet|unknown/i.test(allergy))) warnings.push({ level: 'Moderate', text: 'Allergy status not recorded yet. Ask the patient about allergies before prescribing.' })
   for (const allergy of patient.allergies) {
     const key = allergy.toLowerCase()
     if (key.includes('no known')) continue
