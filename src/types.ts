@@ -949,6 +949,8 @@ export interface HospitalState {
   messageThreads: MessageThread[]
   /** SMS sent to patients (confirmations, reminders, replies). */
   smsLog: SmsRecord[]
+  /** Shared system only: counts from the server for the administrator, who never receives patient records. */
+  serverCounts?: { usage: TenantUsage; here: Record<string, number> }
 }
 
 /* ---------- Subscription ---------- */
@@ -994,12 +996,30 @@ export interface Tenant {
   offModules: ModuleId[]
   /** Percentage off the calculated price, set by the super admin. */
   discount: number
-  /** Usage for clients other than this facility (this facility's usage is counted live). */
+  /** Usage for clients other than this facility (this facility's usage is counted live). Before a client is live these are its own estimates. */
   usage: TenantUsage
+  /** Clinical departments the client chose (support services come with their module). */
+  departments?: DepartmentId[]
+  /** Set when the client applied from the public plans page. */
+  application?: PlanApplication
   /** This facility (the demo you are signed in to). */
   live?: boolean
   /** Network member that represents this client, if it is listed on the network. */
   facilityId?: string
+}
+
+/** An application from the public plans page. The reference lets the applicant follow it and pay without an account. */
+export interface PlanApplication {
+  reference: string
+  /** Package it started from. */
+  size: string
+  contactName: string
+  phone: string
+  email: string
+  message?: string
+  at: string
+  /** Northstar Cloud's note on the last decision. */
+  note?: string
 }
 
 export type NetworkService = 'Laboratory' | 'Imaging' | 'Referrals' | 'Pharmacy'
@@ -1080,6 +1100,12 @@ export interface PlatformInvoice {
   purpose: 'Subscription' | 'New service'
   description: string
   serviceId?: string
+  /** Client billed; empty for this facility. */
+  tenantId?: string
+  /** Month billed, YYYY-MM (subscriptions). */
+  period?: string
+  /** What the amount was made of on the day it was issued. */
+  lines?: Array<{ label: string; detail: string; amount: number }>
   amount: number
   vatRate: number
   status: 'Issued' | 'Payment review' | 'Paid' | 'Rejected'

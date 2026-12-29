@@ -1,16 +1,15 @@
 import { useState, type CSSProperties, type FormEvent } from 'react'
 import { motion } from 'framer-motion'
 import { ArrowRight, Check, Eye, EyeOff, LockKeyhole } from 'lucide-react'
-import { Navigate, useNavigate } from 'react-router-dom'
+import { Link, Navigate, useNavigate } from 'react-router-dom'
 import { Brand, Button, DepartmentIcon, Modal } from '../components/ui'
 import { roleProfiles } from '../data'
 import { ROLE_HOME, useHospital } from '../store/HospitalStore'
 import { isOn, moduleForRole } from '../lib/modules'
 import { DEFAULT_GRADE, gradeById, GRADES, gradesFor, RESIDENT_YEARS } from '../lib/grades'
 import { PROFESSION_OPTIONS, ROLE_LEVELS } from '../lib/teaching'
-import { createSecret, DEFAULT_SECURITY, lockedFor, recordFailure, verifyAccessKey } from '../lib/security'
+import { createSecret, DEFAULT_SECURITY, lockedFor, recordFailure, SIGNOUT_REASON_KEY, verifyAccessKey } from '../lib/security'
 import { blankUnlock, UnlockFields, unlockProblem } from '../components/UnlockSetup'
-import { SIGNOUT_REASON_KEY } from '../components/SecurityGuard'
 import type { DepartmentId, Grade, RoleId, UnlockSecret } from '../types'
 
 const ROLE_ORDER: RoleId[] = ['physician', 'consultant', 'intern', 'nurse', 'laboratory', 'diagnostics', 'radiographer', 'pharmacist', 'receptionist', 'theatre', 'allied', 'coordinator', 'billing', 'administrator', 'provider']
@@ -153,6 +152,7 @@ export default function Login() {
           <label className="remember-row"><input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} />Remember this device</label>
           <Button type="submit" size="lg" className="login-submit">Sign in as {profile.name}<ArrowRight size={18} /></Button>
           <p className="login-lede">New to {state.settings.name}? <button type="button" className="link-button" onClick={() => setRequesting(true)}>Request access</button> — an administrator approves it and sets your access.</p>
+          <p className="login-lede">Running a clinic or hospital? <Link to="/plans" className="link-button">Build your plan and see the price</Link></p>
         </form>
         {requesting && <RequestAccessModal onClose={() => setRequesting(false)} onSubmit={(input) => { requestAccess(input); setRequesting(false) }} />}
       </section>

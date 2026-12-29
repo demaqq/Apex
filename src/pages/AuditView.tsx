@@ -3,6 +3,7 @@ import { motion } from 'framer-motion'
 import { AlertTriangle, BellOff, Download, History, Megaphone, ShieldCheck, Siren, UsersRound } from 'lucide-react'
 import { Button, DepartmentIcon, EmptyState, FilterSelect, Metric, Modal, PageHeader, Panel, SearchField, Tabs } from '../components/ui'
 import { departmentById } from '../data'
+import { CLOUD } from '../lib/cloud'
 import { downloadCsv, formatDateTime, relativeTime, today } from '../lib/format'
 import { matches, useNow, usePatients, useRedact } from '../lib/hooks'
 import { useHospital } from '../store/HospitalStore'
@@ -46,7 +47,7 @@ export default function AuditView() {
         <Metric label="Active codes" value={activeCodes.length} detail={activeCodes.length ? activeCodes.map((code) => code.label).join(', ') : 'No emergencies in progress'} icon={Siren} tone="coral" />
         <Metric label="Actions in the last hour" value={lastHour.length} detail="Across all departments" icon={History} tone="blue" />
         <Metric label="Active users" value={new Set(lastHour.map((item) => item.actor)).size} detail="Recorded an action this hour" icon={UsersRound} tone="amber" />
-        <Metric label="Audit entries" value={state.activities.length} detail="Kept on this device" icon={ShieldCheck} tone="teal" />
+        <Metric label="Audit entries" value={state.activities.length} detail={CLOUD ? 'Kept in the shared database' : 'Kept on this device'} icon={ShieldCheck} tone="teal" />
       </div>
 
       <Tabs<View> label="Safety views" value={view} onChange={setView} options={[{ value: 'codes', label: 'Emergency codes', count: activeCodes.length }, { value: 'audit', label: 'Audit trail' }]} />

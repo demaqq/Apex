@@ -6,11 +6,15 @@ import { CompleteReferralModal, ResultModal, TriageModal } from '../components/C
 import { Avatar, Button, DepartmentIcon, EmptyState, EsiBadge, Metric, PageHeader, Panel, StatusBadge } from '../components/ui'
 import type { MetricProps } from '../components/ui/Panel'
 import { departmentById, esiLabels } from '../data'
-import { canAdvanceOrder, orderStage } from '../lib/clinical'
+import { CLOUD } from '../lib/cloud'
+import { canAdvanceOrder, orderStage, turnaround } from '../lib/clinical'
 import { downloadCsv, formatWait, relativeTime, today } from '../lib/format'
 import { useNow, useRedact } from '../lib/hooks'
 import { ROLE_HOME, useHospital } from '../store/HospitalStore'
-import type { ClinicalOrder, Patient, Referral, RoleId } from '../types'
+import type { ClinicalOrder, Department, DepartmentId, Patient, Referral, RoleId } from '../types'
+
+/** Departments that are switched on: the others have no beds or patients to count. */
+const openDepartments = (departments: Department[]) => departments.filter((item) => item.active !== false)
 
 const enter = { hidden: { opacity: 0, y: 12 }, show: { opacity: 1, y: 0, transition: { duration: 0.38 } } }
 
@@ -40,7 +44,7 @@ function ActivityFeed({ limit = 5 }: { limit?: number }) {
 function DepartmentPressure({ limit = 5 }: { limit?: number }) {
   const { state } = useHospital()
   const navigate = useNavigate()
-  const departments = [...state.departments].sort((a, b) => b.occupied / b.capacity - a.occupied / a.capacity).slice(0, limit)
+  const departments = openDepartments(state.departments).sort((a, b) => b.occupied / b.capacity - a.occupied / a.capacity).slice(0, limit)
   return <Panel title="Department pressure" action={<button className="panel-action" onClick={() => navigate('/departments')}>All departments<ArrowRight size={14} /></button>}><div className="pressure-list">{departments.map((department) => {
     const percent = Math.round(department.occupied / department.capacity * 100)
     return <button key={department.id} onClick={() => navigate(`/departments?unit=${department.id}`)}><span className="pressure-icon" style={{ color: department.color, background: `${department.color}12` }}><DepartmentIcon id={department.id} size={18} /></span><div><p><b>{department.shortName}</b><span>{department.occupied}/{department.capacity}</span></p><div className="pressure-track"><motion.i initial={{ width: 0 }} animate={{ width: `${percent}%` }} style={{ background: percent >= 90 ? '#c65757' : department.color }} /></div></div><strong className={percent >= 90 ? 'danger-text' : ''}>{percent}%</strong></button>
@@ -111,17 +115,18 @@ function AcuityMix({ patients }: { patients: Patient[] }) {
 function DecisionPanel({ patients }: { patients: Patient[] }) {
   const { state, setSelectedPatientId } = useHospital()
   const patientIds = new Set(patients.map((patient) => patient.id))
+  const lab = turnaround(state.orders, 'laboratory')
   const urgentOrders = state.orders.filter((order) => patientIds.has(order.patientId) && order.status !== 'completed' && order.priority !== 'routine').slice(0, 4)
   return <Panel title="Diagnostic decision points" action={<FlaskConical size={17} className="muted-icon" />}><div className="decision-list">{urgentOrders.map((order) => {
     const patient = state.patients.find((item) => item.id === order.patientId)
     return patient && <button key={order.id} onClick={() => setSelectedPatientId(patient.id)}><span className={order.status === 'in-progress' ? 'active' : ''}><ScanLine size={16} /></span><div><b>{order.title}</b><p>{patient.name} · {order.status === 'in-progress' ? 'In progress' : 'Ordered'}</p></div><small>{relativeTime(order.createdAt)}</small></button>
-  })}</div><div className="decision-insight"><TrendingUp size={17} /><p><b>Lab turnaround is 8m faster</b><span>than the previous shift average.</span></p></div></Panel>
+  })}</div>{lab && <div className="decision-insight"><TrendingUp size={17} /><p><b>Laboratory: {lab.average} min on average</b><span>from request to result, {lab.reported} reported in 24 hours.</span></p></div>}</Panel>
 }
 
 function CapacityBoard() {
   const { state } = useHospital()
   const navigate = useNavigate()
-  return <Panel title="Live capacity by unit" action={<Button size="sm" variant="secondary" onClick={() => navigate('/departments')}>Bed board<ArrowRight size={14} /></Button>}><div className="capacity-board">{state.departments.filter((department) => !['laboratory', 'pharmacy', 'radiology'].includes(department.id)).map((department) => {
+  return <Panel title="Live capacity by unit" action={<Button size="sm" variant="secondary" onClick={() => navigate('/departments')}>Bed board<ArrowRight size={14} /></Button>}><div className="capacity-board">{openDepartments(state.departments).filter((department) => !['laboratory', 'pharmacy', 'radiology'].includes(department.id)).map((department) => {
     const available = department.capacity - department.occupied
     const percent = Math.round(department.occupied / department.capacity * 100)
     return <button key={department.id} onClick={() => navigate(`/departments?unit=${department.id}`)} className={available <= 2 ? 'tight' : ''}><div><span style={{ color: department.color }}><DepartmentIcon id={department.id} size={19} /></span><StatusBadge status={available <= 2 ? 'limited' : available <= 5 ? 'tight' : 'available'} /></div><h3>{department.shortName}</h3><p><strong>{available}</strong><span>spaces available</span></p><div className="capacity-track"><motion.i initial={{ width: 0 }} animate={{ width: `${percent}%` }} style={{ background: department.color }} /></div><small>{department.occupied} of {department.capacity} occupied · {department.zone}</small></button>
@@ -137,12 +142,24 @@ function FlowRequestPanel() {
   })}</div></Panel>
 }
 
+/** Demonstration only: the curve is an example, because no occupancy history is kept yet. */
 function AdminFlowChart() {
   const { state } = useHospital()
-  const occupancy = Math.round(state.departments.reduce((sum, department) => sum + department.occupied, 0) / state.departments.reduce((sum, department) => sum + department.capacity, 0) * 100)
+  const occupancy = Math.round(openDepartments(state.departments).reduce((sum, department) => sum + department.occupied, 0) / openDepartments(state.departments).reduce((sum, department) => sum + department.capacity, 0) * 100)
   const values = [68, 70, 69, 73, 76, 74, 78, 81, 79, 83, 82, occupancy]
   const points = values.map((value, index) => `${index * 46 + 10},${145 - (value - 60) * 3.5}`).join(' ')
-  return <Panel title="Hospital occupancy — this shift" action={<span className="chart-current"><span />Current {occupancy}%</span>}><div className="admin-chart"><div className="chart-y-labels"><span>90%</span><span>75%</span><span>60%</span></div><svg viewBox="0 0 530 165" preserveAspectRatio="none" aria-label="Occupancy increased through the shift"><line x1="0" y1="40" x2="530" y2="40" /><line x1="0" y1="92" x2="530" y2="92" /><line x1="0" y1="145" x2="530" y2="145" /><motion.polyline points={points} fill="none" stroke="#147d73" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" initial={{ pathLength: 0 }} animate={{ pathLength: 1 }} transition={{ duration: 1.2 }} />{values.map((value, index) => <circle key={index} cx={index * 46 + 10} cy={145 - (value - 60) * 3.5} r={index === values.length - 1 ? 5 : 2.5} fill={index === values.length - 1 ? '#147d73' : '#a8c7c2'} />)}</svg><div className="chart-x-labels"><span>06:00</span><span>08:00</span><span>10:00</span><span>12:00</span><span>Now</span></div></div><div className="chart-summary"><div><span>Shift high</span><b>{Math.max(...values)}%</b></div><div><span>Available capacity</span><b>{state.departments.reduce((sum, department) => sum + department.capacity - department.occupied, 0)} spaces</b></div><div><span>Pressure threshold</span><b className="danger-text">ICU · 94%</b></div></div></Panel>
+  return <Panel title="Hospital occupancy — this shift" action={<span className="chart-current"><span />Current {occupancy}%</span>}><div className="admin-chart"><div className="chart-y-labels"><span>90%</span><span>75%</span><span>60%</span></div><svg viewBox="0 0 530 165" preserveAspectRatio="none" aria-label="Occupancy increased through the shift"><line x1="0" y1="40" x2="530" y2="40" /><line x1="0" y1="92" x2="530" y2="92" /><line x1="0" y1="145" x2="530" y2="145" /><motion.polyline points={points} fill="none" stroke="#147d73" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" initial={{ pathLength: 0 }} animate={{ pathLength: 1 }} transition={{ duration: 1.2 }} />{values.map((value, index) => <circle key={index} cx={index * 46 + 10} cy={145 - (value - 60) * 3.5} r={index === values.length - 1 ? 5 : 2.5} fill={index === values.length - 1 ? '#147d73' : '#a8c7c2'} />)}</svg><div className="chart-x-labels"><span>06:00</span><span>08:00</span><span>10:00</span><span>12:00</span><span>Now</span></div></div><div className="chart-summary"><div><span>Shift high</span><b>{Math.max(...values)}%</b></div><div><span>Available capacity</span><b>{openDepartments(state.departments).reduce((sum, department) => sum + department.capacity - department.occupied, 0)} spaces</b></div><div><span>Pressure threshold</span><b className="danger-text">ICU · 94%</b></div></div></Panel>
+}
+
+function Turnaround({ department }: { department: DepartmentId }) {
+  const { state } = useHospital()
+  const measured = turnaround(state.orders, department)
+  const longest = Math.max(...(measured?.tests.map((item) => item.average) ?? []), 1)
+  return <Panel title={department === 'laboratory' ? 'Laboratory turnaround' : 'Reporting turnaround'} action={<Clock3 size={17} className="muted-icon" />}>
+    {measured
+      ? <><div className="turnaround-hero"><span>Average, last 24 hours</span><strong>{measured.average}<small>min</small></strong><p>{measured.reported} reported, from request to result</p></div><div className="turnaround-rows">{measured.tests.map((item) => <div key={item.title}><span>{item.title}</span><b>{item.average} min</b><i><motion.em initial={{ width: 0 }} animate={{ width: `${Math.max(4, item.average / longest * 100)}%` }} /></i></div>)}</div></>
+      : <EmptyState icon={Clock3} title="Nothing to measure yet" text="Times appear once results have been reported." />}
+  </Panel>
 }
 
 export default function Dashboard() {
@@ -160,7 +177,7 @@ export default function Dashboard() {
   const unitOrders = state.orders.filter((order) => unitPatientIds.has(order.patientId))
   const unitReferrals = state.referrals.filter((referral) => referral.from === homeDepartment || referral.to === homeDepartment)
   const highAcuity = activePatients.filter((patient) => patient.esi <= 2)
-  const occupancy = Math.round(state.departments.reduce((sum, department) => sum + department.occupied, 0) / state.departments.reduce((sum, department) => sum + department.capacity, 0) * 100)
+  const occupancy = Math.round(openDepartments(state.departments).reduce((sum, department) => sum + department.occupied, 0) / openDepartments(state.departments).reduce((sum, department) => sum + department.capacity, 0) * 100)
   const departmentOrders = state.orders.filter((order) => order.department === profile?.department)
   const departmentReferrals = state.referrals.filter((referral) => referral.to === profile?.department)
 
@@ -191,15 +208,15 @@ export default function Dashboard() {
     ],
     coordinator: [
       { label: 'Hospital occupancy', value: `${occupancy}%`, detail: 'Across all staffed units', icon: Hospital, tone: 'blue', progress: occupancy },
-      { label: 'Spaces available', value: state.departments.reduce((sum, department) => sum + department.capacity - department.occupied, 0), detail: 'Including service capacity', icon: BedDouble, tone: 'teal' },
+      { label: 'Spaces available', value: openDepartments(state.departments).reduce((sum, department) => sum + department.capacity - department.occupied, 0), detail: 'Including service capacity', icon: BedDouble, tone: 'teal' },
       { label: 'Potential movements', value: state.referrals.filter((referral) => referral.status !== 'completed' && ['ward', 'icu', 'cardiology'].includes(referral.to)).length, detail: 'Linked to active referrals', icon: Network, tone: 'amber' },
-      { label: 'Units above 90%', value: state.departments.filter((department) => department.occupied / department.capacity >= 0.9).length, detail: 'Require proactive flow review', icon: AlertTriangle, tone: 'coral' },
+      { label: 'Units above 90%', value: openDepartments(state.departments).filter((department) => department.occupied / department.capacity >= 0.9).length, detail: 'Require proactive flow review', icon: AlertTriangle, tone: 'coral' },
     ],
     administrator: [
-      { label: 'Hospital occupancy', value: `${occupancy}%`, detail: `${state.departments.reduce((sum, department) => sum + department.occupied, 0)} of ${state.departments.reduce((sum, department) => sum + department.capacity, 0)} spaces`, icon: Hospital, tone: 'blue', progress: occupancy },
+      { label: 'Hospital occupancy', value: `${occupancy}%`, detail: `${openDepartments(state.departments).reduce((sum, department) => sum + department.occupied, 0)} of ${openDepartments(state.departments).reduce((sum, department) => sum + department.capacity, 0)} spaces`, icon: Hospital, tone: 'blue', progress: occupancy },
       { label: 'Active episodes', value: activePatients.length, detail: `${highAcuity.length} high-acuity patients`, icon: UsersRound, tone: 'teal' },
       { label: 'Open referrals', value: state.referrals.filter((referral) => ['pending', 'accepted'].includes(referral.status)).length, detail: `${state.referrals.filter((referral) => referral.priority === 'emergent' && referral.status !== 'completed').length} emergent pathways`, icon: Network, tone: 'amber' },
-      { label: 'Departments at pressure', value: state.departments.filter((department) => department.occupied / department.capacity >= 0.85).length, detail: 'Occupancy at or above 85%', icon: AlertTriangle, tone: 'coral' },
+      { label: 'Departments at pressure', value: openDepartments(state.departments).filter((department) => department.occupied / department.capacity >= 0.85).length, detail: 'Occupancy at or above 85%', icon: AlertTriangle, tone: 'coral' },
     ],
   }
 
@@ -208,7 +225,7 @@ export default function Dashboard() {
     : activePatients.sort((a, b) => a.esi - b.esi)
 
   const exportOperations = () => {
-    downloadCsv(`operations-snapshot-${today()}.csv`, [['Department', 'Lead', 'Capacity', 'Occupied', 'Available', 'Occupancy %', 'Average wait (min)'], ...state.departments.map((department) => [department.name, department.lead, department.capacity, department.occupied, department.capacity - department.occupied, Math.round(department.occupied / department.capacity * 100), department.averageWait])])
+    downloadCsv(`operations-snapshot-${today()}.csv`, [['Department', 'Lead', 'Capacity', 'Occupied', 'Available', 'Occupancy %', 'Average wait (min)'], ...openDepartments(state.departments).map((department) => [department.name, department.lead, department.capacity, department.occupied, department.capacity - department.occupied, Math.round(department.occupied / department.capacity * 100), department.averageWait])])
   }
 
   const actions = <>
@@ -227,12 +244,12 @@ export default function Dashboard() {
     <motion.div className="metrics-grid" variants={enter}>{metrics.map((metric) => <Metric key={metric.label} {...metric} />)}</motion.div>
 
     {role === 'consultant' ? <motion.div className="dashboard-grid consultant-grid" variants={enter}><ReferralInbox /><div className="dashboard-side"><DepartmentPressure limit={4} /><ActivityFeed limit={5} /></div></motion.div>
-      : role === 'diagnostics' ? <motion.div className="dashboard-grid diagnostics-grid" variants={enter}><DiagnosticWorklist /><div className="dashboard-side"><Panel title={homeDepartment === 'laboratory' ? 'Laboratory turnaround' : 'Reporting turnaround'} action={<Clock3 size={17} className="muted-icon" />}><div className="turnaround-hero"><span>Average this shift</span><strong>{homeDepartment === 'laboratory' ? '52' : '38'}<small>min</small></strong><p><TrendingUp size={14} />{homeDepartment === 'laboratory' ? '8' : '12'}% faster than last shift</p></div><div className="turnaround-rows">{(homeDepartment === 'laboratory' ? [['Troponin', '34 min', '58%'], ['FBC', '41 min', '69%'], ['Blood gas', '18 min', '38%']] : [['CT', '24 min', '62%'], ['MRI', '52 min', '86%'], ['Plain film', '31 min', '72%']]).map(([label, time, width]) => <div key={label}><span>{label}</span><b>{time}</b><i><motion.em initial={{ width: 0 }} animate={{ width }} /></i></div>)}</div></Panel><ActivityFeed limit={4} /></div></motion.div>
+      : role === 'diagnostics' ? <motion.div className="dashboard-grid diagnostics-grid" variants={enter}><DiagnosticWorklist /><div className="dashboard-side"><Turnaround department={homeDepartment} /><ActivityFeed limit={4} /></div></motion.div>
         : role === 'coordinator' ? <motion.div variants={enter}><CapacityBoard /><div className="dashboard-grid coordinator-lower"><FlowRequestPanel /><ActivityFeed limit={5} /></div></motion.div>
-          : role === 'administrator' ? <motion.div variants={enter}><div className="dashboard-grid admin-grid"><AdminFlowChart /><DepartmentPressure limit={5} /></div><div className="dashboard-grid coordinator-lower"><AdminWorkforce /><ActivityFeed limit={5} /></div></motion.div>
+          : role === 'administrator' ? <motion.div variants={enter}>{CLOUD ? <div className="dashboard-grid coordinator-lower"><DepartmentPressure limit={6} /><AdminWorkforce /></div> : <><div className="dashboard-grid admin-grid"><AdminFlowChart /><DepartmentPressure limit={5} /></div><div className="dashboard-grid coordinator-lower"><AdminWorkforce /><ActivityFeed limit={5} /></div></>}</motion.div>
             : <motion.div className="dashboard-grid" variants={enter}><PatientQueue patients={queuePatients} title={role === 'nurse' ? `${unitDepartment.shortName} nursing queue` : `${unitDepartment.shortName} clinical queue`} description={role === 'nurse' ? 'Full unit, ordered by acuity and longest waiting time.' : 'Your specialty census, ordered by clinical acuity.'} mode={role === 'nurse' ? 'triage' : 'clinical'} now={now} /><div className="dashboard-side">{role === 'nurse' ? <AcuityMix patients={unitPatients} /> : <DecisionPanel patients={unitPatients} />}<ActivityFeed limit={4} /></div></motion.div>}
 
-    {['physician', 'nurse'].includes(role) && <motion.div className="dashboard-bottom-grid" variants={enter}><DepartmentPressure limit={5} /><Panel title="Connected care at a glance" action={<button className="panel-action" onClick={() => navigate('/network')}>Explore network<ArrowRight size={14} /></button>}><div className="care-glance"><div><span><Network size={20} /></span><p><b>{state.referrals.filter((referral) => referral.status === 'pending').length}</b><small>Awaiting specialist response</small></p></div><div><span><FlaskConical size={20} /></span><p><b>{state.orders.filter((order) => order.status === 'in-progress').length}</b><small>Diagnostics in progress</small></p></div><div><span><BedDouble size={20} /></span><p><b>{state.departments.reduce((sum, department) => sum + department.capacity - department.occupied, 0)}</b><small>Spaces across the hospital</small></p></div></div><div className="care-glance-note"><HeartPulse size={16} /><span>One episode record keeps clinical context intact at every handoff.</span></div></Panel></motion.div>}
+    {['physician', 'nurse'].includes(role) && <motion.div className="dashboard-bottom-grid" variants={enter}><DepartmentPressure limit={5} /><Panel title="Connected care at a glance" action={<button className="panel-action" onClick={() => navigate('/network')}>Explore network<ArrowRight size={14} /></button>}><div className="care-glance"><div><span><Network size={20} /></span><p><b>{state.referrals.filter((referral) => referral.status === 'pending').length}</b><small>Awaiting specialist response</small></p></div><div><span><FlaskConical size={20} /></span><p><b>{state.orders.filter((order) => order.status === 'in-progress').length}</b><small>Diagnostics in progress</small></p></div><div><span><BedDouble size={20} /></span><p><b>{openDepartments(state.departments).reduce((sum, department) => sum + department.capacity - department.occupied, 0)}</b><small>Spaces across the hospital</small></p></div></div><div className="care-glance-note"><HeartPulse size={16} /><span>One episode record keeps clinical context intact at every handoff.</span></div></Panel></motion.div>}
     {can('triage') && homeDepartment === 'emergency' && <TriageModal open={triageOpen} onClose={() => setTriageOpen(false)} />}
   </motion.div>
 }

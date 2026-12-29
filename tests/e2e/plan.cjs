@@ -71,10 +71,10 @@ const base = (process.env.BASE_URL || 'http://localhost:3000');
   await as('Elena Rossi');
   await p.goto(base + '/admin', { waitUntil: 'networkidle' });
   await p.getByRole('tab', { name: 'Plan & modules' }).click();
-  await p.locator('.bill-details summary').click();
+  await p.locator('.bill-panel .bill-details summary').click();
   assert(await p.locator('.bill-line', { hasText: 'Imaging & radiology' }).getByText('$200').count() === 1, 'client bill uses the new price');
   // Package
-  await p.getByRole('button', { name: /^Referral hospital/ }).click();
+  await p.getByRole('button', { name: /^Large hospital/ }).click();
   await p.getByRole('button', { name: 'Use this package' }).click(); await p.waitForTimeout(300);
   assert(await p.getByRole('checkbox', { name: /^Laboratory on/ }).count() === 1, 'package switches everything back on');
   await b.close();

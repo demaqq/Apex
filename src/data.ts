@@ -1,4 +1,4 @@
-import { DEFAULT_PRICES } from './lib/modules'
+import { DEFAULT_PRICES, periodName } from './lib/modules'
 import { COMPETENCIES } from './lib/teaching'
 import { visitInvoice } from './lib/telehealth'
 import type {
@@ -276,6 +276,14 @@ export const roleProfiles: Record<RoleId, RoleProfile> = {
     focus: ['Invoices', 'Claims', 'Payments'],
     accent: '#6b5b2f',
   },
+}
+
+const demoProfiles = { ...roleProfiles }
+/** Shared system: the workspace of a role carries the signed-in person's own name, department and shift instead of the demo person's. */
+export function setSignedInPerson(role: RoleId, person: { name: string; id: string; department?: DepartmentId; shift?: string; role?: string } | null) {
+  const base = demoProfiles[role]
+  const words = (person?.name ?? '').replace(/^(dr|prof|mr|mrs|ms|sr)\.?\s+/i, '').replace(/,.*$/, '').trim().split(/\s+/)
+  roleProfiles[role] = person ? { ...base, name: person.name, employeeId: person.id, initials: words.map((word) => word[0]).join('').slice(0, 2).toUpperCase() || '—', department: person.department ?? base.department, shift: person.shift || base.shift, title: person.role || base.title } : base
 }
 
 export const departmentSeed: Department[] = [
@@ -880,9 +888,10 @@ const serviceSeed = (): HospitalService[] => [
   svc('SV-13', 'Home dialysis follow-up', 'Therapy', 70, 'per visit', { department: 'internal-medicine', custom: true, status: 'Pending approval', active: false, description: 'Monthly home visit by a renal nurse with blood tests and dialysis review.', requestedAt: ago(1440), requestedBy: 'Elena Rossi' }),
 ]
 
+const lastMonth = () => { const date = new Date(); date.setUTCDate(0); return date.toISOString().slice(0, 7) }
 const platformInvoiceSeed = (): PlatformInvoice[] => [
   { id: 'NC-2026-0101', purpose: 'New service', description: 'Diabetic foot clinic — set-up and first month', serviceId: 'SV-12', amount: 65, vatRate: 15, status: 'Paid', issuedAt: ago(35 * 1440), method: 'telebirr', reference: 'TB8812734', paidAt: ago(33 * 1440), confirmedAt: ago(30 * 1440) },
-  { id: 'NC-2026-0142', purpose: 'Subscription', description: 'Platform subscription — October', amount: 1604.8, vatRate: 15, status: 'Paid', issuedAt: ago(20 * 1440), method: 'Bank transfer', reference: 'CBE-77310442', paidAt: ago(18 * 1440), confirmedAt: ago(17 * 1440) },
+  { id: 'NC-2026-0142', purpose: 'Subscription', description: `Platform subscription — ${periodName(lastMonth())}`, period: lastMonth(), amount: 1604.8, vatRate: 15, status: 'Paid', issuedAt: ago(20 * 1440), method: 'Bank transfer', reference: 'CBE-77310442', paidAt: ago(18 * 1440), confirmedAt: ago(17 * 1440) },
 ]
 
 const sc = (profession: Profession, values: number[]) => Object.fromEntries(COMPETENCIES[profession].map((name, index) => [name, values[index % values.length]]))

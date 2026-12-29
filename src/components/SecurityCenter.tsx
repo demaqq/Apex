@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { AlertTriangle, CheckCircle2, Download, Link2, LockKeyhole, Save, ShieldCheck, XCircle } from 'lucide-react'
 import { Button, Chip, Metric, Panel, SearchField } from './ui'
+import { CLOUD } from '../lib/cloud'
 import { encryptionActive } from '../lib/secureStore'
 import { DEFAULT_SECURITY, IDLE_CHOICES, idleMinutesOf, SECURITY_LABEL, verifyChain } from '../lib/security'
 import { downloadCsv, formatDateTime, today } from '../lib/format'
@@ -34,8 +35,8 @@ export function SecurityCenter() {
   const dirty = JSON.stringify(form) !== JSON.stringify(policy)
 
   const checks: Array<[boolean, string, string]> = [
-    [encryptionActive, 'Data encrypted on this device', encryptionActive ? 'AES-GCM 256-bit with a non-extractable device key' : 'This browser cannot encrypt; data is stored unencrypted'],
-    [chain.ok, 'Security log intact', chain.ok ? `${chain.checked} entries, hash chain verified` : `Chain broken at ${chain.brokenAt}: the log was edited`],
+    CLOUD ? [true, 'No patient data left on this device', 'Records are loaded after sign-in and cleared at sign-out'] : [encryptionActive, 'Data encrypted on this device', encryptionActive ? 'AES-GCM 256-bit with a non-extractable device key' : 'This browser cannot encrypt; data is stored unencrypted'],
+    CLOUD ? [true, 'Security log cannot be edited', 'The database only accepts new entries'] : [chain.ok, 'Security log intact', chain.ok ? `${chain.checked} entries, hash chain verified` : `Chain broken at ${chain.brokenAt}: the log was edited`],
     [csp || import.meta.env.DEV, 'Content Security Policy', csp ? 'Scripts only from this app; no inline or third-party code, no plugins' : import.meta.env.DEV ? 'Applied to production builds (not this development server)' : 'Not detected'],
     [secureContext, 'Secure connection', secureContext ? 'Encrypted (HTTPS) or local' : 'Not secure: use HTTPS'],
     [true, 'Role-based access', 'Each role sees only its pages; clinicians only their departments’ patients'],
@@ -77,9 +78,9 @@ export function SecurityCenter() {
       </div>
     </div>
 
-    <Panel title="Security log" action={<div className="panel-heading-actions"><Button size="sm" variant="secondary" icon={Link2} onClick={() => setChecked(verifyChain(log))}>Verify integrity</Button><Button size="sm" variant="secondary" icon={Download} onClick={exportLog}>Export</Button></div>}>
+    <Panel title="Security log" action={<div className="panel-heading-actions">{!CLOUD && <Button size="sm" variant="secondary" icon={Link2} onClick={() => setChecked(verifyChain(log))}>Verify integrity</Button>}<Button size="sm" variant="secondary" icon={Download} onClick={exportLog}>Export</Button></div>}>
       <div className="panel-pad">
-        <p className="table-footnote admin-note">Every sign-in, failed attempt, lockout, screen lock, re-authentication, export and emergency access. Each entry carries a SHA-256 hash of the one before, so any edit or deletion is detected. Restoring demo data never clears it.</p>
+        <p className="table-footnote admin-note">Every sign-in, failed attempt, lockout, screen lock, re-authentication, export and emergency access. {CLOUD ? 'The shared database only adds entries: nobody can edit or delete them here. The latest 300 are shown.' : 'Each entry carries a SHA-256 hash of the one before, so any edit or deletion is detected. Restoring demo data never clears it.'}</p>
         {checked && <div className={`integration-note ${checked.ok ? '' : 'planned'}`}>{checked.ok ? <CheckCircle2 size={18} /> : <XCircle size={18} />}<div><b>{checked.ok ? 'Log verified' : 'Log has been altered'}</b><span>{checked.ok ? `All ${checked.checked} entries link correctly.` : `The chain breaks at ${checked.brokenAt}.`}</span></div></div>}
         <div className="table-toolbar">
           <SearchField value={query} onChange={setQuery} placeholder="Search user or detail…" />

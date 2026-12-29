@@ -1,6 +1,6 @@
 import { chartAlerts } from './charts'
 import { specialtyFor } from './specialty'
-import type { ClinicalOrder, Consciousness, FormularyItem, OrderKind, OrderStatus, Patient, Prescription, Vitals } from '../types'
+import type { ClinicalOrder, Consciousness, DepartmentId, FormularyItem, OrderKind, OrderStatus, Patient, Prescription, Vitals } from '../types'
 
 /* ---------------- NEWS2 ---------------- */
 
@@ -58,6 +58,20 @@ export function observationFlags(v: Vitals, age: number) {
   if (infant ? v.temp >= 37.6 || v.temp < 36.5 : v.temp >= 38.5 || v.temp < 35.5) flags.push(`T ${v.temp}°C`)
   if (v.gcs < 15) flags.push(`GCS ${v.gcs}`)
   return flags
+}
+
+/**
+ * Observations that cannot be real (a typo such as heart rate 900 or SpO₂ 150 %). Wide enough for infants and very sick
+ * patients, so it only catches entry errors. Returns the readings to re-check, or an empty list.
+ */
+export function implausibleVitals(v: Partial<Vitals>): string[] {
+  const limits: Array<[keyof Vitals, string, number, number]> = [
+    ['hr', 'heart rate', 20, 300], ['rr', 'respiratory rate', 4, 100], ['spo2', 'SpO₂', 50, 100], ['bpSys', 'systolic BP', 30, 300],
+    ['bpDia', 'diastolic BP', 10, 200], ['temp', 'temperature', 25, 45], ['gcs', 'GCS', 3, 15], ['pain', 'pain score', 0, 10],
+  ]
+  const wrong = limits.filter(([key, , low, high]) => v[key] !== undefined && (!Number.isFinite(v[key]) || v[key]! < low || v[key]! > high)).map(([, label]) => label)
+  if (v.bpSys !== undefined && v.bpDia !== undefined && v.bpDia >= v.bpSys && !wrong.includes('diastolic BP')) wrong.push('diastolic BP (must be below systolic)')
+  return wrong
 }
 
 /* ---------------- Order stages ---------------- */
@@ -149,6 +163,8 @@ export interface PrescribingWarning { level: 'High' | 'Moderate'; text: string }
 /** Allergy, interaction and duplicate-therapy checks for a new medicine. */
 export function prescribingWarnings(med: FormularyItem, patient: Patient, active: Prescription[], formulary: FormularyItem[]): PrescribingWarning[] {
   const warnings: PrescribingWarning[] = []
+  // "Not yet recorded" (or nothing at all) is not the same as "no known allergies": ask before prescribing.
+  if (!patient.allergies.some((allergy) => !/not yet|unknown/i.test(allergy))) warnings.push({ level: 'Moderate', text: 'Allergy status not recorded yet. Ask the patient about allergies before prescribing.' })
   for (const allergy of patient.allergies) {
     const key = allergy.toLowerCase()
     if (key.includes('no known')) continue
@@ -259,4 +275,20 @@ export function patientAlerts(patient: Patient, orders: ClinicalOrder[]) {
   const allergies = patient.allergies.filter((allergy) => !/no known|not yet/i.test(allergy))
   if (allergies.length) alerts.push({ tone: 'danger', text: `Allergy: ${allergies.join(', ')}` })
   return alerts
+}
+
+/** Minutes from request to report, for everything this department reported in the last 24 hours. Null when there is nothing to measure. */
+export function turnaround(orders: ClinicalOrder[], department: DepartmentId, now = Date.now()) {
+  const groups = new Map<string, number[]>()
+  for (const order of orders) {
+    if (order.department !== department || !order.report) continue
+    const reported = Date.parse(order.report.at)
+    const minutes = Math.round((reported - Date.parse(order.createdAt)) / 60_000)
+    if (now - reported > 86_400_000 || !(minutes >= 0)) continue
+    groups.set(order.title, [...(groups.get(order.title) ?? []), minutes])
+  }
+  const mean = (list: number[]) => Math.round(list.reduce((sum, value) => sum + value, 0) / list.length)
+  const all = [...groups.values()].flat()
+  if (!all.length) return null
+  return { average: mean(all), reported: all.length, tests: [...groups].sort((a, b) => b[1].length - a[1].length).slice(0, 4).map(([title, list]) => ({ title, average: mean(list), count: list.length })) }
 }

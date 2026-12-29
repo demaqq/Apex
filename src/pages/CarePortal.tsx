@@ -127,6 +127,10 @@ function PortalSignIn({ onSignIn }: { onSignIn: (id: string) => void }) {
     if (!Number.isFinite(age) || age < 0 || age > 120 || form.age === '') { setError('Enter your age in years.'); return }
     if (form.phone.replace(/\D/g, '').length < 9) { setError('Enter a mobile number we can reach you on.'); return }
     if (form.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email)) { setError('Check the email address.'); return }
+    // One person, one record: a second record would split their allergies and history. Family members sharing a phone differ by name.
+    const sameName = (value: string) => value.trim().toLowerCase().replace(/\s+/g, ' ') === form.name.trim().toLowerCase().replace(/\s+/g, ' ')
+    const phone9 = form.phone.replace(/\D/g, '').slice(-9)
+    if (state.patients.some((item) => sameName(item.name) && (item.phone ?? '').replace(/\D/g, '').slice(-9) === phone9)) { setError('You already have a hospital number with us. Sign in with the number on your card or receipt, or call the clinic to find it.'); return }
     setError('')
     setCreated(portalRegister({ name: form.name, age, sex: form.sex, phone: form.phone, email: form.email }))
   }

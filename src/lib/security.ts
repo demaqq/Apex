@@ -1,3 +1,4 @@
+import { CLOUD } from './cloud'
 import { sha256 } from './sha256'
 import type { SecurityEvent, SecuritySettings, UnlockMethod, UnlockSecret } from '../types'
 
@@ -45,6 +46,9 @@ export function clearFailures(account: string) {
 
 /* ---------- Session lifetime ---------- */
 
+/** Why the last session ended, shown once on the sign-in page. */
+export const SIGNOUT_REASON_KEY = 'northstar-careos-signout-reason'
+
 const STARTED_KEY = 'northstar-careos-session-started'
 export const markSessionStart = () => { try { sessionStorage.setItem(STARTED_KEY, String(Date.now())); localStorage.setItem(STARTED_KEY, String(Date.now())) } catch { /* ignore */ } }
 export const sessionStartedAt = () => { try { return Number(sessionStorage.getItem(STARTED_KEY) ?? localStorage.getItem(STARTED_KEY)) || 0 } catch { return 0 } }
@@ -58,7 +62,7 @@ const digest = (event: Omit<SecurityEvent, 'hash'>) => sha256([event.prev, event
 /** Appends an event whose hash covers the previous one, so editing or deleting any entry breaks the chain. */
 export function chainEvent(log: SecurityEvent[], input: Omit<SecurityEvent, 'id' | 'at' | 'prev' | 'hash'>): SecurityEvent {
   const prev = log[0]?.hash ?? GENESIS
-  const base = { ...input, id: `SE-${(log.length + 1).toString().padStart(5, '0')}`, at: new Date().toISOString(), prev }
+  const base = { ...input, id: CLOUD ? `SE-${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 8)}` : `SE-${(log.length + 1).toString().padStart(5, '0')}`, at: new Date().toISOString(), prev }
   return { ...base, hash: digest(base) }
 }
 

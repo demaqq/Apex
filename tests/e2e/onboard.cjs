@@ -100,7 +100,7 @@ const base = (process.env.BASE_URL || 'http://localhost:3000');
   await p.getByRole('tab', { name: /Services & prices/ }).click();
   assert(await p.locator('tr', { hasText: 'Sleep apnoea clinic' }).getByText('Featured').count() === 1, 'new service live and featured');
   await p.getByRole('tab', { name: /Plan & modules/ }).click();
-  await p.locator('.bill-details summary').click();
+  await p.locator('.bill-panel .bill-details summary').click();
   assert(await p.locator('.bill-line', { hasText: 'Sleep apnoea clinic' }).count() === 1, 'its monthly fee joins the plan');
   await as('Grace Mwangi');
   assert(await p.locator('.featured-strip').getByText(/Sleep apnoea clinic/).count() === 1, 'reception sees the new service featured');

@@ -1,11 +1,15 @@
 import { useState } from 'react'
 import { motion } from 'framer-motion'
-import { AlertTriangle, Building2, Check, CircleDollarSign, Link2, Plus, Save, Settings2, UsersRound, X } from 'lucide-react'
+import { AlertTriangle, Building2, Check, CircleDollarSign, KeyRound, Link2, Plus, Save, Settings2, UsersRound, X } from 'lucide-react'
 import { Button, Chip, Metric, Modal, PageHeader, Panel, Tabs } from '../components/ui'
 import { ServiceChips } from '../components/NetworkPanel'
-import { lockedOn, MODULE_GROUPS, MODULES, money, moduleById, tenantBill, withRequirements } from '../lib/modules'
+import { DepartmentSwitches } from '../components/PlanBuilder'
+import { departmentSeed } from '../data'
+import { estimateBill, isClinical, lockedOn, MODULE_GROUPS, MODULES, money, moduleById, PACKAGES, periodName, tenantBill, toggleDepartment, toggleModule, unbilledTenants, type Plan } from '../lib/modules'
 import { LINK_NOTE } from '../lib/network'
 import { formatDate } from '../lib/format'
+import { CLOUD } from '../lib/cloud'
+import { SignInCodeModal } from '../components/SignInCode'
 import { useHospital } from '../store/HospitalStore'
 import type { ModuleId, NetworkFacility, NetworkService, PriceList, SubscriptionStatus, Tenant } from '../types'
 
@@ -31,7 +35,7 @@ export default function Platform() {
   const [view, setView] = useState<View>('overview')
   if (!can('pricing')) return <Panel><p className="table-footnote">Only the super admin can open this console.</p></Panel>
   const pending = state.connections.filter((item) => item.status === 'Requested').length
-  const approvals = (state.settings.subscription === 'Pending approval' ? 1 : 0) + state.services.filter((item) => item.status === 'Pending approval').length + state.platformInvoices.filter((item) => item.status === 'Payment review').length
+  const approvals = waitingTenants(state.tenants).length + (state.settings.subscription === 'Pending approval' ? 1 : 0) + state.services.filter((item) => item.status === 'Pending approval').length + state.platformInvoices.filter((item) => item.status === 'Payment review').length
   return (
     <motion.div className="ops-page" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
       <PageHeader eyebrow="Northstar Cloud · Super admin" title="Platform console" description="Every subscribed client, what they have switched on, what they use and what they pay — calculated automatically from your price list. Approve network connections between facilities." />
@@ -51,6 +55,7 @@ export default function Platform() {
   )
 }
 
+const waitingTenants = (tenants: Tenant[]) => tenants.filter((item) => !item.live && item.application && item.status === 'Pending approval')
 const nameOf = (tenant: Tenant, facilityName: string) => tenant.live ? facilityName : tenant.name
 const offOf = (tenant: Tenant, liveOff: ModuleId[]) => tenant.live ? liveOff : tenant.offModules
 
@@ -82,6 +87,7 @@ function Overview({ onOpen }: { onOpen: (view: View) => void }) {
     <div className="plan-layout">
       <Panel title="Monthly bill by client" action={<Button size="sm" variant="secondary" onClick={() => onOpen('clients')}>Manage clients</Button>}>
         <div className="panel-pad revenue-bars">
+          {!clients.length && <p className="record-hint">No clients yet. New applications arrive under Approvals.</p>}
           {[...clients].sort((a, b) => b.bill.total - a.bill.total).map((client) => (
             <div key={client.tenant.id} className="revenue-row">
               <span><b>{client.name}</b><small>{client.tenant.type} · {client.bill.usage.modules} modules</small></span>
@@ -96,17 +102,18 @@ function Overview({ onOpen }: { onOpen: (view: View) => void }) {
         <Panel title="Needs attention" action={<AlertTriangle size={17} className="muted-icon" />}>
           <div className="panel-pad attention-list">
             {state.settings.subscription === 'Pending approval' && <button type="button" onClick={() => onOpen('approvals')}><b>New client application</b><span>{state.settings.name} · {MODULES.length - (state.settings.offModules ?? []).length} services</span></button>}
+            {waitingTenants(state.tenants).map((item) => <button key={item.id} type="button" onClick={() => onOpen('approvals')}><b>New client application</b><span>{item.name} · {item.departments?.length ?? 0} departments · {MODULES.length - item.offModules.length} services</span></button>)}
             {state.platformInvoices.filter((item) => item.status === 'Payment review').map((item) => <button key={item.id} type="button" onClick={() => onOpen('approvals')}><b>Payment to confirm</b><span>{item.id} · {money(item.amount, state.pricing.currency)} by {item.method}</span></button>)}
             {state.services.filter((item) => item.status === 'Pending approval').map((item) => <button key={item.id} type="button" onClick={() => onOpen('approvals')}><b>New service request</b><span>{state.settings.name} · {item.name}</span></button>)}
             {pending.map((item) => <button key={item.id} type="button" onClick={() => onOpen('network')}><b>Connection request</b><span>{state.settings.name} → {state.network.find((f) => f.id === item.facilityId)?.name}</span></button>)}
             {clients.filter((c) => c.status === 'Trial').map((c) => <button key={c.tenant.id} type="button" onClick={() => onOpen('clients')}><b>Trial</b><span>{c.name} · since {formatDate(c.tenant.since)} · would pay {money(c.bill.total, cur)}</span></button>)}
             {clients.filter((c) => c.status === 'Suspended').map((c) => <button key={c.tenant.id} type="button" onClick={() => onOpen('clients')}><b>Suspended</b><span>{c.name} · staff cannot sign in</span></button>)}
-            {!pending.length && !clients.some((c) => c.status !== 'Active') && <p className="record-hint">Nothing waiting.</p>}
+            {!pending.length && !waitingTenants(state.tenants).length && !clients.some((c) => c.status !== 'Active') && <p className="record-hint">Nothing waiting.</p>}
           </div>
         </Panel>
         <Panel title="Module adoption">
           <div className="panel-pad adoption">
-            {MODULES.map((item) => { const n = clients.filter((c) => !c.off.includes(item.id)).length; return <div key={item.id}><span>{item.name}</span><div className="revenue-track"><i style={{ width: `${(n / clients.length) * 100}%` }} /></div><small>{n}/{clients.length}</small></div> })}
+            {MODULES.map((item) => { const n = clients.filter((c) => !c.off.includes(item.id)).length; return <div key={item.id}><span>{item.name}</span><div className="revenue-track"><i style={{ width: `${(n / Math.max(clients.length, 1)) * 100}%` }} /></div><small>{n}/{clients.length}</small></div> })}
           </div>
         </Panel>
       </div>
@@ -118,6 +125,7 @@ function Clients() {
   const { state } = useHospital()
   const clients = useClients()
   const [editing, setEditing] = useState<string | null>(null)
+  const [codeFor, setCodeFor] = useState<Tenant | null>(null)
   const cur = state.pricing.currency
   return <>
     <Panel title="Subscribed clients" action={<Building2 size={17} className="muted-icon" />}>
@@ -129,17 +137,18 @@ function Clients() {
               <tr key={tenant.id}>
                 <td className="wrap"><b>{name}</b>{tenant.live && <Chip tone="accent">This demo</Chip>}<small>{tenant.type} · {tenant.city} · {tenant.contact}</small></td>
                 <td><Chip tone={STATUS_TONE[status]}>{status}</Chip><small>since {formatDate(tenant.since)}</small></td>
-                <td className="wrap client-modules">{MODULES.length - off.length}/{MODULES.length}<small>{off.length ? `Off: ${off.slice(0, 3).map((id) => moduleById(id).name).join(', ')}${off.length > 3 ? ` +${off.length - 3}` : ''}` : 'Everything'}</small></td>
+                <td className="wrap client-modules">{MODULES.length - off.length}/{MODULES.length}<small>{tenant.departments ? `${tenant.departments.length} departments · ` : ''}{off.length ? `Off: ${off.slice(0, 3).map((id) => moduleById(id).name).join(', ')}${off.length > 3 ? ` +${off.length - 3}` : ''}` : 'Everything'}</small></td>
                 <td className="wrap">{bill.usage.users} staff · {bill.usage.beds} beds<small>{bill.usage.visits.toLocaleString()} visits · {bill.usage.labTests.toLocaleString()} tests · {bill.usage.imagingStudies.toLocaleString()} studies{!off.includes('teaching') ? ` · ${bill.usage.trainees ?? 0} trainees assessed` : ''}</small></td>
                 <td className="num"><b>{money(bill.total, cur)}</b>{tenant.discount > 0 && <small>{tenant.discount}% discount</small>}{status !== 'Active' && <small>{status === 'Trial' ? 'not billed during trial' : status === 'Suspended' ? 'not billed while suspended' : `not live yet · ${status.toLowerCase()}`}</small>}</td>
-                <td className="row-actions"><Button size="sm" variant="secondary" icon={Settings2} onClick={() => setEditing(tenant.id)}>Manage</Button></td>
+                <td className="row-actions">{CLOUD && ['Active', 'Trial'].includes(status) && <Button size="sm" variant="ghost" icon={KeyRound} onClick={() => setCodeFor(tenant)} aria-label={`Administrator code for ${name}`}>Administrator code</Button>}<Button size="sm" variant="secondary" icon={Settings2} onClick={() => setEditing(tenant.id)}>Manage</Button></td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
-      <p className="table-footnote">Each bill is calculated automatically from the client’s switched-on modules, departments and usage with your price list. Usage for this demo facility is counted live from its records.</p>
+      <p className="table-footnote">Each bill is calculated automatically from the client’s switched-on modules, departments and usage with your price list. {CLOUD ? 'Usage is counted by the database from each client’s own records.' : 'Usage for this demo facility is counted live from its records.'}</p>
     </Panel>
+    {codeFor && <SignInCodeModal name={codeFor.application?.contactName ?? codeFor.contact} email={codeFor.application?.email ?? ''} tenantId={codeFor.id} onClose={() => setCodeFor(null)} />}
     {editing && <ClientModal id={editing} onClose={() => setEditing(null)} />}
   </>
 }
@@ -151,9 +160,13 @@ function ClientModal({ id, onClose }: { id: string; onClose: () => void }) {
   const [status, setStatus] = useState<SubscriptionStatus>(tenant.live ? state.settings.subscription ?? tenant.status : tenant.status)
   const [off, setOff] = useState<ModuleId[]>(offOf(tenant, liveOff))
   const [discount, setDiscount] = useState(tenant.discount)
+  const [departments, setDepartments] = useState(tenant.live ? undefined : tenant.departments)
+  const usage = departments ? { ...tenant.usage, departments: departments.filter(isClinical).length } : tenant.usage
+  const plan: Plan = { off, departments: departments ?? [], size: tenant.usage }
+  const change = (next: Plan) => { setOff(next.off); if (departments) setDepartments(next.departments) }
   const locks = lockedOn({ offModules: off })
-  const bill = tenantBill({ ...tenant, offModules: off, discount }, { ...state, settings: { ...state.settings, offModules: off }, tenants: state.tenants.map((item) => item.id === id ? { ...item, discount } : item) }, state.pricing)
-  const toggle = (module: ModuleId) => setOff(off.includes(module) ? withRequirements(off, module) : locks[module] ? off : [...off, module])
+  const bill = tenantBill({ ...tenant, offModules: off, discount, usage }, { ...state, settings: { ...state.settings, offModules: off }, tenants: state.tenants.map((item) => item.id === id ? { ...item, discount } : item) }, state.pricing)
+  const toggle = (module: ModuleId) => change(toggleModule(plan, module))
   return (
     <Modal open onClose={onClose} title={nameOf(tenant, state.settings.name)} subtitle={`${tenant.type} · ${tenant.city} · ${tenant.contact}`} size="lg">
       <div className="form-grid form-grid-3">
@@ -167,7 +180,8 @@ function ClientModal({ id, onClose }: { id: string; onClose: () => void }) {
           <div className="mini-modules">{MODULES.filter((item) => item.group === group).map((item) => { const on = !off.includes(item.id); return <label key={item.id} className={`mini-module ${on ? 'on' : ''}`} title={on ? locks[item.id] : undefined}><input type="checkbox" checked={on} disabled={on && Boolean(locks[item.id])} onChange={() => toggle(item.id)} /><span>{item.name}</span></label> })}</div>
         </div>
       ))}
-      <div className="modal-footer"><Button variant="ghost" onClick={onClose}>Cancel</Button><Button icon={Save} onClick={() => { updateTenant(id, { status, offModules: off, discount }, 'updated the subscription'); onClose() }}>Save</Button></div>
+      {departments && <div className="module-group"><span className="detail-heading">Departments ({departments.filter(isClinical).length})</span><DepartmentSwitches departments={departmentSeed} on={(dept) => departments.includes(dept)} onToggle={(dept) => change(toggleDepartment(plan, dept))} /></div>}
+      <div className="modal-footer"><Button variant="ghost" onClick={onClose}>Cancel</Button><Button icon={Save} onClick={() => { updateTenant(id, { status, offModules: off, discount, ...(departments ? { departments, usage } : {}) }, 'updated the subscription'); onClose() }}>Save</Button></div>
     </Modal>
   )
 }
@@ -272,12 +286,17 @@ function NetworkAdmin() {
 
 /** Applications, new service requests and payments waiting for the super admin. */
 function Approvals() {
-  const { state, reviewApplication, decideService, confirmPlatformPayment } = useHospital()
+  const { state, reviewApplication, reviewTenant, issueMonthlyInvoices, decideService, confirmPlatformPayment } = useHospital()
+  const [notes, setNotes] = useState<Record<string, string>>({})
+  const applicants = waitingTenants(state.tenants)
+  const month = new Date().toISOString().slice(0, 7)
+  const unbilled = unbilledTenants(state, month)
+  const clientOf = (tenantId?: string) => tenantId ? state.tenants.find((item) => item.id === tenantId)?.name ?? 'Client' : state.settings.name
   const [note, setNote] = useState('')
   const [fees, setFees] = useState<Record<string, { setup: string; monthly: string; note: string }>>({})
   const cur = state.pricing.currency
   const application = state.settings.subscription === 'Pending approval'
-  const bill = tenantBill(state.tenants.find((item) => item.live)!, state, state.pricing)
+  const bill = estimateBill(state, state.pricing)
   const requests = state.services.filter((item) => item.status === 'Pending approval')
   const payments = state.platformInvoices.filter((item) => item.status === 'Payment review')
   const fee = (id: string) => fees[id] ?? { setup: '50', monthly: '15', note: '' }
@@ -285,7 +304,25 @@ function Approvals() {
   return <>
     <Panel title="New client applications" action={<Building2 size={17} className="muted-icon" />}>
       <div className="panel-pad">
-        {!application ? <p className="record-hint">No applications waiting.</p> : (
+        {!application && !applicants.length && <p className="record-hint">No applications waiting.</p>}
+        <div className="invoice-list">{applicants.map((item) => {
+          const price = tenantBill(item, state, state.pricing)
+          const size = PACKAGES.find((pack) => pack.id === item.application!.size)
+          return (
+            <article key={item.id} className="invoice-card open application-card">
+              <header><b>{item.name}</b><Chip tone="warning">Pending approval</Chip></header>
+              <p className="record-hint">{item.type}{item.city ? ` · ${item.city}` : ''} · started from {size?.name ?? 'its own choice'} · applied {formatDate(item.application!.at)} · <span className="mono">{item.application!.reference}</span></p>
+              <p><b>{item.application!.contactName}</b> · <a href={`tel:${item.application!.phone.replace(/[^+\d]/g, '')}`}>{item.application!.phone}</a> · <a href={`mailto:${item.application!.email}`}>{item.application!.email}</a></p>
+              {item.application!.message && <p>“{item.application!.message}”</p>}
+              <p className="record-hint"><b>{item.departments?.length ?? 0} departments:</b> {item.departments?.map((dept) => departmentSeed.find((d) => d.id === dept)?.shortName ?? dept).join(', ') || 'none'}</p>
+              <p className="record-hint"><b>{MODULES.length - item.offModules.length} services:</b> {MODULES.filter((m) => !item.offModules.includes(m.id)).map((m) => m.name).join(', ')}</p>
+              <p><b>First month: {money(price.total, cur)}</b> <small className="muted-text">incl. VAT {price.vatRate}% · expects {price.usage.users} staff, {price.usage.visits.toLocaleString()} visits{price.usage.beds ? `, ${price.usage.beds} beds` : ''}</small></p>
+              <label className="form-field"><span>Note to {item.application!.contactName} (optional)</span><input value={notes[item.id] ?? ''} onChange={(event) => setNotes({ ...notes, [item.id]: event.target.value })} /></label>
+              <div className="panel-actions"><Button variant="ghost" onClick={() => reviewTenant(item.id, false, notes[item.id] ?? '')}>Return for changes</Button><Button icon={Check} onClick={() => reviewTenant(item.id, true, notes[item.id] ?? '')}>Approve and send invoice</Button></div>
+            </article>
+          )
+        })}</div>
+        {application && (
           <article className="invoice-card open">
             <header><b>{state.settings.name}</b><Chip tone="warning">Pending approval</Chip></header>
             <p className="record-hint">{state.settings.type} · {state.settings.city} · {MODULES.length - (state.settings.offModules ?? []).length} services: {MODULES.filter((item) => !(state.settings.offModules ?? []).includes(item.id)).map((item) => item.name).join(', ')}.</p>
@@ -319,17 +356,20 @@ function Approvals() {
         {payments.map((item) => (
           <article key={item.id} className="invoice-card open">
             <header><b>{item.id} · {item.description}</b><strong>{money(item.amount, cur)}</strong></header>
-            <p className="record-hint">{state.settings.name} paid by {item.method}, reference {item.reference}. Includes VAT {item.vatRate}%.</p>
+            <p className="record-hint">{clientOf(item.tenantId)} paid by {item.method}, reference {item.reference}. Includes VAT {item.vatRate}%.</p>
             <div className="panel-actions"><Button variant="ghost" onClick={() => confirmPlatformPayment(item.id, false)}>Not received</Button><Button icon={Check} onClick={() => confirmPlatformPayment(item.id, true)}>Confirm payment</Button></div>
           </article>
         ))}
       </div>
     </Panel>
+    <Panel title={`Monthly billing · ${periodName(month)}`} action={<Button size="sm" icon={CircleDollarSign} disabled={!unbilled.length} onClick={issueMonthlyInvoices}>{unbilled.length ? `Issue ${unbilled.length} invoice${unbilled.length === 1 ? '' : 's'}` : 'All invoiced'}</Button>}>
+      <div className="panel-pad"><p className="record-hint">{unbilled.length ? `Waiting: ${unbilled.map((item) => nameOf(item, state.settings.name)).join(', ')}.` : 'Every active client has its invoice for this month.'} Each invoice is worked out from the departments and services that client has switched on, and its usage. A client is never billed twice for the same month.</p></div>
+    </Panel>
     <Panel title="Invoice history">
       <div className="table-wrap">
         <table className="data-table">
           <thead><tr><th>Invoice</th><th>Client</th><th>For</th><th className="num">Amount incl. VAT</th><th>Status</th></tr></thead>
-          <tbody>{state.platformInvoices.map((item) => <tr key={item.id}><td className="mono">{item.id}<small>{formatDate(item.issuedAt)}</small></td><td>{state.settings.name}</td><td className="wrap">{item.description}</td><td className="num">{money(item.amount, cur)}<small>VAT {money(Math.round(item.amount * item.vatRate / (100 + item.vatRate) * 100) / 100, cur)}</small></td><td><Chip tone={item.status === 'Paid' ? 'success' : item.status === 'Issued' ? 'warning' : 'neutral'}>{item.status}</Chip></td></tr>)}</tbody>
+          <tbody>{state.platformInvoices.map((item) => <tr key={item.id}><td className="mono">{item.id}<small>{formatDate(item.issuedAt)}</small></td><td>{clientOf(item.tenantId)}</td><td className="wrap">{item.description}</td><td className="num">{money(item.amount, cur)}<small>VAT {money(Math.round(item.amount * item.vatRate / (100 + item.vatRate) * 100) / 100, cur)}</small></td><td><Chip tone={item.status === 'Paid' ? 'success' : item.status === 'Issued' ? 'warning' : 'neutral'}>{item.status}</Chip>{item.tenantId && item.status === 'Issued' && <Button size="sm" variant="ghost" onClick={() => confirmPlatformPayment(item.id, true)}>Mark as paid</Button>}</td></tr>)}</tbody>
         </table>
       </div>
     </Panel>

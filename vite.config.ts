@@ -8,16 +8,18 @@ import { defineConfig, loadEnv, type Plugin } from 'vite'
  * code), no plugins, no framing of other sites, fonts only from Google Fonts. Not applied to the dev server,
  * which needs inline scripts for hot reload.
  */
-const securityHeaders = (apiBase: string): Plugin => {
+const securityHeaders = (apiBase: string, database: string): Plugin => {
   // Vite's .env files are loaded after the config module itself, so resolve them inside defineConfig.
-  const apiOrigin = (() => { try { return apiBase ? new URL(apiBase).origin : '' } catch { return '' } })()
+  const originOf = (url: string) => { try { return url ? new URL(url).origin : '' } catch { return '' } }
+  // The API (payments, SMS) and the shared database are the only other places the app may talk to.
+  const others = [originOf(apiBase), originOf(database)].filter(Boolean).map((origin) => ` ${origin}`).join('')
   const csp = [
     "default-src 'self'",
     "script-src 'self'",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com data:",
     "img-src 'self' data: blob:",
-    `connect-src 'self'${apiOrigin ? ` ${apiOrigin}` : ''}`,
+    `connect-src 'self'${others}`,
     "media-src 'self' blob:",
     "object-src 'none'",
     "base-uri 'self'",
@@ -62,7 +64,7 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
 
   return {
-    plugins: [react(), tailwindcss(), securityHeaders(process.env.VITE_API_BASE ?? env.VITE_API_BASE ?? ''), apiDev()],
+    plugins: [react(), tailwindcss(), securityHeaders(process.env.VITE_API_BASE ?? env.VITE_API_BASE ?? '', process.env.VITE_SUPABASE_URL ?? env.VITE_SUPABASE_URL ?? ''), apiDev()],
     server: {
       hmr: process.env.DISABLE_HMR !== 'true',
     },

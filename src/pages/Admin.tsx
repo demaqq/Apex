@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
-import { AlertTriangle, Building2, Check, Hospital, KeyRound, LayoutGrid, Plus, Printer, RotateCcw, Save, Send, ShieldAlert, ShieldCheck, Trash2, UserCheck, UserPlus, X } from 'lucide-react'
+import { AlertTriangle, Check, Hospital, KeyRound, LayoutGrid, Plus, Printer, RotateCcw, Save, Send, ShieldAlert, ShieldCheck, Trash2, UserCheck, UserPlus, X } from 'lucide-react'
 import { formatDateTime } from '../lib/format'
+import { CLOUD } from '../lib/cloud'
+import { SignInCodeModal } from '../components/SignInCode'
 import { Button, Chip, DepartmentIcon, Modal, PageHeader, Panel, PersonCell, Tabs } from '../components/ui'
 import { departmentById, roleProfiles } from '../data'
 import { ROLE_PERMISSIONS, useHospital } from '../store/HospitalStore'
@@ -16,7 +18,8 @@ import { SecurityCenter } from '../components/SecurityCenter'
 import { PlatformInvoices } from '../components/Onboarding'
 import { PROFESSIONS } from '../lib/teaching'
 import { followLinks } from '../lib/receiptShare'
-import { isOn, lockedOn, MODULE_GROUPS, moduleById, moduleForRole, MODULES, money, PACKAGES, withRequirements } from '../lib/modules'
+import { isOn, lockedOn, MODULE_GROUPS, moduleById, isClinical, moduleForRole, MODULES, money, PACKAGES, withRequirements } from '../lib/modules'
+import { DepartmentSwitches } from '../components/PlanBuilder'
 import { activePositions, dutyWarnings, POSITIONS, positionById, positionPrivileges, SENSITIVE } from '../lib/positions'
 import type { Grade, ModuleId, Profession, TeachingSettings, Department, DepartmentId, ExternalProvider, FacilitySettings, ReceptionFees, SocialChannels, InvestigationItem, Permission, PositionId, RoleId, StaffMember } from '../types'
 import { NOT_BY_VIDEO, offersVideo, specialtyOf, TELE_CATEGORIES } from '../lib/telehealth'
@@ -59,7 +62,7 @@ export default function Admin() {
         { value: 'providers', label: 'Network & connections', count: state.providers.filter((item) => item.active).length || undefined },
         { value: 'security', label: 'Security', count: state.securityEvents.filter((event) => ['sign-in-failed', 'locked-out', 'unlock-failed', 'step-up-failed'].includes(event.type) && Date.now() - new Date(event.at).getTime() < 86_400_000).length || undefined },
         { value: 'integrations', label: 'Payments & SMS', count: (state.smsLog ?? []).filter((item) => item.status === 'Failed' && Date.now() - Date.parse(item.at) < 86_400_000).length || undefined },
-        { value: 'modules', label: 'Plan & modules', count: state.platformInvoices.filter((item) => item.status === 'Issued').length || undefined },
+        { value: 'modules', label: 'Plan & modules', count: state.platformInvoices.filter((item) => !item.tenantId && item.status === 'Issued').length || undefined },
       ]} />
       {view === 'facility' && <><TeachingSetting /><FacilityTab /><SocialChannelsPanel /></>}
       {view === 'users' && <UsersTab />}
@@ -236,6 +239,7 @@ function SocialChannelsPanel() {
 /* ---------------- Users & access ---------------- */
 
 function UsersTab() {
+  const [codeFor, setCodeFor] = useState<StaffMember | null>(null)
   const { state, approveStaff, setStaffSuspended, setStaffPermissions, createStaff , setUnlock } = useHospital()
   const [editing, setEditing] = useState<StaffMember | null>(null)
   const [adding, setAdding] = useState(false)
@@ -252,7 +256,7 @@ function UsersTab() {
 
   return <>
     <Panel title="Access requests" action={<Chip tone={pending.length ? 'warning' : 'neutral'}>{pending.length} waiting</Chip>}>
-      {pending.length === 0 && <p className="table-footnote admin-note">No one is waiting. New staff request access from the sign-in screen, or you can add them below.</p>}
+      {pending.length === 0 && <p className="table-footnote admin-note">No one is waiting. {CLOUD ? 'Add new staff below, then give each a sign-in code.' : 'New staff request access from the sign-in screen, or you can add them below.'}</p>}
       <div className="card-grid admin-cards">
         {pending.map((member) => (
           <article key={member.id} className="work-card priority-urgent">
@@ -269,7 +273,7 @@ function UsersTab() {
     <Panel title="Accounts and access levels" action={<Button size="sm" icon={UserPlus} onClick={() => setAdding(true)}>Add user</Button>}>
       <div className="table-wrap">
         <table className="data-table">
-          <thead><tr><th>Name</th><th>Workspace</th><th>Department</th><th>Access</th><th>Quick unlock</th><th aria-label="Actions" /></tr></thead>
+          <thead><tr><th>Name</th><th>Workspace</th><th>Department</th><th>Access</th>{!CLOUD && <th>Quick unlock</th>}<th aria-label="Actions" /></tr></thead>
           <tbody>
             {accounts.map((member) => (
               <tr key={member.id}>
@@ -277,8 +281,9 @@ function UsersTab() {
                 <td>{member.role}{member.roleId && <small>{roleProfiles[member.roleId].shortTitle} workspace</small>}</td>
                 <td><span className="inline-icon"><DepartmentIcon id={member.department} size={14} />{departmentById(state.departments, member.department).shortName}</span></td>
                 <td>{accessLabel(member)}</td>
-                <td>{member.unlock ? <><Chip tone="success">{member.unlock.method === 'Phone digits' ? 'Phone digits' : member.unlock.method}</Chip><button type="button" className="link-button" onClick={() => setUnlock(member.id, null)} aria-label={`Reset quick unlock for ${member.name}`}>Reset</button></> : <Chip tone="neutral">Not set</Chip>}</td>
+                {!CLOUD && <td>{member.unlock ? <><Chip tone="success">{member.unlock.method === 'Phone digits' ? 'Phone digits' : member.unlock.method}</Chip><button type="button" className="link-button" onClick={() => setUnlock(member.id, null)} aria-label={`Reset quick unlock for ${member.name}`}>Reset</button></> : <Chip tone="neutral">Not set</Chip>}</td>}
                 <td className="row-actions">
+                  {CLOUD && member.roleId && !member.suspended && <Button size="sm" variant="secondary" icon={KeyRound} onClick={() => setCodeFor(member)} aria-label={`Sign-in code for ${member.name}`}>Sign-in code</Button>}
                   {member.roleId && member.roleId !== 'administrator' && <Button size="sm" variant="secondary" icon={KeyRound} onClick={() => setEditing(member)}>Access</Button>}
                   {member.roleId !== 'administrator' && <Button size="sm" variant={member.suspended ? 'primary' : 'ghost'} onClick={() => setStaffSuspended(member.id, !member.suspended)}>{member.suspended ? 'Reactivate' : 'Suspend'}</Button>}
                 </td>
@@ -291,6 +296,7 @@ function UsersTab() {
     </Panel>
 
     {editing && <AccessModal member={editing} onClose={() => setEditing(null)} onSave={(list) => { setStaffPermissions(editing.id, list); setEditing(null) }} />}
+    {codeFor && <SignInCodeModal name={codeFor.name} email={codeFor.email} staffId={codeFor.id} onClose={() => setCodeFor(null)} />}
     {adding && <AddUserModal onClose={() => setAdding(false)} onSave={(input) => { createStaff(input); setAdding(false) }} />}
   </>
 }
@@ -378,28 +384,33 @@ function AccessModal({ member, onClose, onSave }: { member: StaffMember; onClose
   )
 }
 
-function AddUserModal({ onClose, onSave }: { onClose: () => void; onSave: (input: Omit<StaffMember, 'id' | 'onDuty' | 'pager' | 'email' | 'phone' | 'license'>) => void }) {
+function AddUserModal({ onClose, onSave }: { onClose: () => void; onSave: (input: Omit<StaffMember, 'id' | 'onDuty' | 'pager' | 'email' | 'phone' | 'license'> & { email?: string; phone?: string }) => void }) {
   const { state } = useHospital()
   const [name, setName] = useState('')
   const [roleId, setRoleId] = useState<RoleId>('nurse')
   const [department, setDepartment] = useState<DepartmentId>(state.departments[0]?.id ?? 'emergency')
   const [specialty, setSpecialty] = useState('')
+  const [email, setEmail] = useState('')
+  const [phone, setPhone] = useState('')
   const [grade, setGrade] = useState<Grade | ''>('')
   const [year, setYear] = useState(1)
   const grades = gradesFor(roleId)
   const chosen = grades.find((item) => item.id === grade)?.id ?? DEFAULT_GRADE[roleId]
-  const valid = name.trim().split(/\s+/).length >= 2
+  const emailTaken = CLOUD && state.staff.some((member) => member.email.toLowerCase() === email.trim().toLowerCase())
+  const valid = name.trim().split(/\s+/).length >= 2 && (!CLOUD || (/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim()) && !emailTaken))
   return (
     <Modal open onClose={onClose} title="Add a user" subtitle="Accounts you add are approved straight away" size="md">
       <div className="form-grid form-grid-2">
         <label className="form-field"><span>Full name <b>*</b></span><input value={name} onChange={(event) => setName(event.target.value)} /></label>
+        {CLOUD && <label className="form-field"><span>Email <b>*</b> <small className="muted-text">they sign in with it</small></span><input type="email" value={email} onChange={(event) => setEmail(event.target.value)} />{emailTaken && <small className="field-error">Someone here already uses this email</small>}</label>}
+        {CLOUD && <label className="form-field"><span>Phone</span><input type="tel" value={phone} onChange={(event) => setPhone(event.target.value)} /></label>}
         <label className="form-field"><span>Workspace</span><select value={roleId} onChange={(event) => setRoleId(event.target.value as RoleId)}>{(Object.keys(roleProfiles) as RoleId[]).filter((id) => id !== 'administrator' && id !== 'provider' && (!moduleForRole(id) || isOn(state.settings, moduleForRole(id)!.id))).map((id) => <option key={id} value={id}>{roleProfiles[id].title}</option>)}</select></label>
         <label className="form-field"><span>Department</span><select value={department} onChange={(event) => setDepartment(event.target.value)}>{state.departments.filter((item) => item.active !== false).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
         <label className="form-field"><span>Specialty or unit</span><input value={specialty} onChange={(event) => setSpecialty(event.target.value)} /></label>
         {grades.length > 0 && <label className="form-field"><span>Grade</span><select value={chosen} onChange={(event) => setGrade(event.target.value as Grade)}>{grades.map((item) => <option key={item.id}>{item.id}</option>)}</select></label>}
         {chosen === 'Resident' && <label className="form-field"><span>Residency year</span><select value={year} onChange={(event) => setYear(Number(event.target.value))}>{RESIDENT_YEARS.map((value) => <option key={value} value={value}>R{value}</option>)}</select></label>}
       </div>
-      <div className="modal-footer"><Button variant="ghost" onClick={onClose}>Cancel</Button><Button icon={UserPlus} disabled={!valid} onClick={() => onSave({ name: name.trim(), roleId, role: chosen ? gradeLabel(chosen, chosen === 'Resident' ? year : undefined) : roleProfiles[roleId].title, ...(chosen ? { grade: chosen, ...(chosen === 'Resident' ? { residentYear: year } : {}) } : {}), department, specialty: specialty.trim() || roleProfiles[roleId].title, shift: 'Day · 07:00–15:00', status: 'Active' })}>Add user</Button></div>
+      <div className="modal-footer"><Button variant="ghost" onClick={onClose}>Cancel</Button><Button icon={UserPlus} disabled={!valid} onClick={() => onSave({ ...(CLOUD ? { email: email.trim().toLowerCase(), phone: phone.trim() } : {}), name: name.trim(), roleId, role: chosen ? gradeLabel(chosen, chosen === 'Resident' ? year : undefined) : roleProfiles[roleId].title, ...(chosen ? { grade: chosen, ...(chosen === 'Resident' ? { residentYear: year } : {}) } : {}), department, specialty: specialty.trim() || roleProfiles[roleId].title, shift: 'Day · 07:00–15:00', status: 'Active' })}>Add user</Button></div>
     </Modal>
   )
 }
@@ -412,7 +423,7 @@ function DepartmentsTab() {
   const { state, saveDepartment, removeDepartment } = useHospital()
   const [editing, setEditing] = useState<Department | null>(null)
   const [confirm, setConfirm] = useState<Department | null>(null)
-  const patientsIn = (id: string) => state.patients.filter((patient) => patient.department === id && patient.status !== 'discharged').length
+  const patientsIn = (id: string) => state.serverCounts ? state.serverCounts.here[id] ?? 0 : state.patients.filter((patient) => patient.department === id && patient.status !== 'discharged').length
   return <>
     <Panel title="Departments and units" action={<Button size="sm" icon={Plus} onClick={() => setEditing(blankDepartment())}>Add department</Button>}>
       <div className="table-wrap">
@@ -539,7 +550,8 @@ function ProviderModal({ provider, onClose, onSave }: { provider: ExternalProvid
 /* ---------------- Modules ---------------- */
 
 function ModulesTab() {
-  const { state, setModules } = useHospital()
+  const { state, setModules, setDepartmentActive } = useHospital()
+  const activeDepartments = state.departments.filter((item) => item.active !== false && isClinical(item.id)).length
   const off = state.settings.offModules ?? []
   const locks = lockedOn(state.settings)
   const [pkg, setPkg] = useState<string | null>(null)
@@ -575,7 +587,11 @@ function ModulesTab() {
               </div>
             </div>
           ))}
-          <p className="table-footnote"><Building2 size={13} /> Departments and units are added or deactivated under Departments; they count towards your price.</p>
+          <div className="module-group">
+            <span className="detail-heading">Departments ({activeDepartments} on)</span>
+            <DepartmentSwitches departments={state.departments} on={(id) => state.departments.find((item) => item.id === id)?.active !== false} onToggle={(id) => setDepartmentActive(id, state.departments.find((item) => item.id === id)?.active === false)} locked={(id) => { const n = state.patients.filter((patient) => patient.department === id && patient.status !== 'discharged').length; return n ? `${n} patient${n === 1 ? '' : 's'} here now` : undefined }} />
+          </div>
+          <p className="table-footnote">The first {state.pricing.includedDepartments} departments are included; each one after that counts towards your price. Choosing a package changes services only. Add new departments and units under Departments.</p>
         </Panel>
       </div>
       <div className="plan-bill"><BillSummary collapsed /><PlatformInvoices /></div>
