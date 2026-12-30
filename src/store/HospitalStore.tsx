@@ -2075,11 +2075,11 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
     if (!can('stock-receive')) { notify('You need the “receive stock” privilege for this', 'warning'); return }
     commit((previous) => {
       const med = previous.formulary.find((item) => item.id === medicationId)
-      if (!med) return null
+      if (!med || !(amount > 0)) return null
       return { next: { ...previous, formulary: previous.formulary.map((item) => item.id === medicationId ? { ...item, stock: item.stock + amount } : item), stockMovements: [{ id: makeId('SM'), medicationId, at: new Date().toISOString(), by: actor, type: 'Received' as const, quantity: amount, note: 'Quick restock' }, ...previous.stockMovements].slice(0, 300) }, actor, action: `restocked ${med.name} (+${amount} ${med.unit})`, department: 'pharmacy' }
     })
     notify('Stock updated')
-  }, [actorName, commit, notify])
+  }, [actorName, can, commit, notify])
 
   const createStaff = useCallback((input: NewStaff) => {
     if (!can('manage')) { notify('Only the administrator can do this', 'warning'); return }
