@@ -32,7 +32,8 @@ Without settings the app is a demo that keeps everything in one browser. With a 
 system: clients apply online, each hospital has its own records, and everyone sees changes within seconds.
 
 1. Create a Supabase project. Run `supabase/migrations/*.sql` on it, and deploy `supabase/functions/accept-invite` with
-   JWT verification off (it checks the one-time code itself).
+   JWT verification off (it checks the one-time code itself). Under Authentication, turn off "Allow new users to sign
+   up": accounts are made only from sign-in codes, and open sign-up would let anyone create empty accounts.
 2. Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_KEY` (the *publishable* key) where the app is built.
 3. Create the super admin's one-time code in the SQL editor, then open `/welcome` in the app and use it:
    `select private.new_invite(null, null, 'you@example.com', null);`
