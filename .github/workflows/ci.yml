@@ -44,5 +44,7 @@ jobs:
         run: bash tests/db/run.sh
       - name: Joining two people's changes
         run: bun tests/cloud/merge.ts
+      - name: Two computers saving the same record
+        run: bash tests/cloud/two-computers.sh
       - name: Shared system, several people at once
         run: bash tests/cloud/run.sh
