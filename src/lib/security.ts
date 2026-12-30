@@ -57,6 +57,8 @@ export const clearSessionStart = () => { try { sessionStorage.removeItem(STARTED
 /* ---------- Tamper-evident security log ---------- */
 
 const GENESIS = '0'.repeat(64)
+/** The device keeps the newest entries only; older ones drop off the end. */
+export const SECURITY_LOG_LIMIT = 2000
 const digest = (event: Omit<SecurityEvent, 'hash'>) => sha256([event.prev, event.id, event.at, event.type, event.actor, event.role ?? '', event.detail].join('|'))
 
 /** Appends an event whose hash covers the previous one, so editing or deleting any entry breaks the chain. */
@@ -66,10 +68,14 @@ export function chainEvent(log: SecurityEvent[], input: Omit<SecurityEvent, 'id'
   return { ...base, hash: digest(base) }
 }
 
-/** Checks every link of the chain (log is newest first). Returns the first broken entry, if any. */
+/**
+ * Checks every link of the chain (log is newest first). Returns the first broken entry, if any.
+ * A full log starts from the entry that dropped off the end, so its oldest kept entry is the starting point; a log
+ * that is not full must go back to the very first entry.
+ */
 export function verifyChain(log: SecurityEvent[]): { ok: boolean; checked: number; brokenAt?: string } {
   const ordered = [...log].reverse()
-  let prev = GENESIS
+  let prev = log.length >= SECURITY_LOG_LIMIT ? ordered[0].prev : GENESIS
   for (const event of ordered) {
     const { hash, ...rest } = event
     if (event.prev !== prev || digest(rest) !== hash) return { ok: false, checked: ordered.length, brokenAt: event.id }
