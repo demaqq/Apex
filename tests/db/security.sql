@@ -4,6 +4,8 @@
 set client_min_messages = notice;
 create schema t;
 grant usage, create on schema t to public;
+-- The test helpers are for every role; the migrations close new functions by default.
+alter default privileges in schema t grant execute on functions to public;
 create function t.ok(p boolean, what text) returns void language plpgsql as $$ begin if p is not true then raise exception 'FAIL: %', what; end if; raise notice 'ok - %', what; end $$;
 create function t.fails(q text, what text, why text default null) returns void language plpgsql as $$
 begin
@@ -181,3 +183,8 @@ select t.ok((select count(*) from private.audit) > 15, 'and it recorded the chan
 set role anon; select set_config('request.headers', '{"x-forwarded-for":"9.9.9.9"}', false) \g /dev/null
 do $$ begin for i in 1..60 loop perform public.application_status('NC-GUESS'); end loop; end $$;
 select t.fails($$select public.application_status('NC-GUESS')$$, 'guessing references is slowed down', 'Too many');
+reset role;
+create function public.t_added_later() returns int language sql as $$ select 1 $$;
+select t.ok(not has_function_privilege('anon', 'public.t_added_later()', 'execute'), 'a function added later is closed to visitors');
+select t.ok(not has_function_privilege('authenticated', 'public.t_added_later()', 'execute'), 'and to signed-in users');
+drop function public.t_added_later();
