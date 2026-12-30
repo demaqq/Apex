@@ -10,7 +10,7 @@ const KEY_ID = 'data-key-v1'
 const PREFIX = 'enc:v1:'
 
 let key: CryptoKey | null = null
-let cache: Record<string, string | null> = {}
+const cache: Record<string, string | null> = {}
 export let encryptionActive = false
 
 function openDb(): Promise<IDBDatabase> {
@@ -94,8 +94,6 @@ export function writeSecure(name: string, value: string, onError?: () => void) {
     localStorage.setItem(name, PREFIX + toBase64(out))
   }).catch(() => onError?.())
 }
-
-export const resetSecureCache = () => { cache = {} }
 
 /** Another tab on this device saved new data: decrypts it and hands it over (keeps open tabs in step). */
 export function onExternalChange(name: string, callback: (value: string) => void) {
