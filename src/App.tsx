@@ -6,8 +6,6 @@ const Router = import.meta.env.VITE_HASH_ROUTER ? HashRouter : BrowserRouter
 import { HospitalProvider } from './store/HospitalStore'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { SecurityGuard } from './components/SecurityGuard'
-import AppShell from './components/AppShell'
-import Dashboard from './pages/Dashboard'
 import Login from './pages/Login'
 import { CloudLogin, NotShared, Welcome } from './pages/CloudAccess'
 import { CLOUD } from './lib/cloud'
@@ -25,6 +23,9 @@ function LegacyDiagnostics() {
   return <Navigate to={currentRole === 'diagnostics' ? '/imaging' : '/lab'} replace />
 }
 
+// The staff workspace loads only after sign-in, so the sign-in page, plans page and patient portal stay small on phones.
+const AppShell = lazy(() => import('./components/AppShell'))
+const Dashboard = lazy(() => import('./pages/Dashboard'))
 const TriageBoard = lazy(() => import('./pages/TriageBoard'))
 const Patients = lazy(() => import('./pages/Patients'))
 const Departments = lazy(() => import('./pages/Departments'))
