@@ -1,0 +1,4 @@
+# Northstar CareOS is a hospital system behind sign-in. Every page also sends "noindex, nofollow"
+# (header and meta tag), so search engines may fetch a page only to learn that it must not be listed.
+User-agent: *
+Disallow: /api/

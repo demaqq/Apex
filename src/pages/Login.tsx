@@ -1,4 +1,5 @@
 import { useState, type CSSProperties, type FormEvent } from 'react'
+import { usePageTitle } from '../lib/hooks'
 import { motion } from 'framer-motion'
 import { ArrowRight, Check, Eye, EyeOff, LockKeyhole } from 'lucide-react'
 import { Link, Navigate, useNavigate } from 'react-router-dom'
@@ -18,6 +19,7 @@ const ROLE_ORDER: RoleId[] = ['physician', 'consultant', 'intern', 'nurse', 'lab
 const ECG = 'M0 60 H78 L90 60 L98 26 L106 94 L114 42 L122 60 H198 L210 60 L218 26 L226 94 L234 42 L242 60 H318 L330 60 L338 26 L346 94 L354 42 L362 60 H438 L450 60 L458 26 L466 94 L474 42 L482 60 H600'
 
 export default function Login() {
+  usePageTitle('Sign in')
   const { state, currentRole, login, signInBlock, requestAccess, logSecurity } = useHospital()
   const [requesting, setRequesting] = useState(false)
   const navigate = useNavigate()
