@@ -12,7 +12,7 @@ import { ImagingReportModal, ImagingReportText } from './ImagingReport'
 import { LabReportModal, LabReportTable } from './LabResult'
 import { canVerifyReport } from '../lib/labForms'
 import { SPECIALTY } from '../lib/specialty'
-import { stagesFor, canAdvanceOrder, needsResult, orderStage } from '../lib/clinical'
+import { stagesFor, canAdvanceOrder, needsResult, noKnownAllergies, orderStage } from '../lib/clinical'
 import { useHospital } from '../store/HospitalStore'
 import { useStepUp } from './SecurityGuard'
 import { ExternalReferralList, ReferOutModal } from './ReferOut'
@@ -123,7 +123,7 @@ export default function PatientDrawer() {
                   </div></section>
                   <section className="drawer-section"><div className="section-label"><FileText size={15} />CLINICAL SUMMARY</div><div className="clinical-summary"><label>Presenting complaint</label><p>{patient.complaint}</p><label>History & management</label><p>{patient.history}</p></div></section>
                   <section className="drawer-section detail-list">
-                    <div><span><AlertCircle size={15} />Allergies</span><b className={!patient.allergies.includes('No known allergies') ? 'allergy-text' : ''}>{patient.allergies.join(', ')}</b></div>
+                    <div><span><AlertCircle size={15} />Allergies</span><b className={!noKnownAllergies(patient.allergies) ? 'allergy-text' : ''}>{patient.allergies.join(', ')}</b></div>
                     <div><span><BedDouble size={15} />Encounter type</span><b style={{ textTransform: 'capitalize' }}>{getEncounterType(patient)} · {patient.status === 'discharged' ? 'Completed episode' : 'Active episode'}</b></div>
                     <div><span><Stethoscope size={15} />Assigned clinician</span><b>{patient.assignedTo}</b></div>
                     <div><span><Clock3 size={15} />Arrival</span><b>{formatDate(patient.arrival)} · {formatTime(patient.arrival)}</b></div>

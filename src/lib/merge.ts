@@ -17,6 +17,16 @@ const COUNTERS = new Set(['stock', 'occupied'])
 const keyOf = (item: Json) => typeof item === 'string' ? `text:${item}` : isObject(item) ? (typeof item.id === 'string' ? `id:${item.id}` : typeof item.at === 'string' ? `at:${item.at}` : null) : null
 const keyed = (list: Json[]) => { const keys = list.map(keyOf); return keys.every((key) => key !== null) && new Set(keys).size === keys.length }
 
+/** "No known allergies" and "Not yet recorded" stand for no allergy: never next to a real one. */
+const NO_ALLERGY = /no known|not yet/i
+/** Two people recorded allergies at the same time (say "Penicillin" and "No known allergies"): the real allergy is kept, the placeholder goes. */
+function allergyList(list: Json[]): Json[] {
+  const real = list.filter((item) => typeof item !== 'string' || !NO_ALLERGY.test(item))
+  if (real.length) return real
+  const none = list.filter((item) => typeof item === 'string' && /no known/i.test(item))
+  return none.length ? none.slice(0, 1) : list
+}
+
 /** `base` is the copy both started from. Where both changed the very same field, mine (the later save) stands. */
 export function merge3(base: Json | undefined, mine: Json | undefined, theirs: Json | undefined, name = ''): Json | undefined {
   const [b, m, t] = [base, mine, theirs].map((value) => value === undefined ? undefined : stable(value))
@@ -45,7 +55,8 @@ export function merge3(base: Json | undefined, mine: Json | undefined, theirs: J
     const added = theirs.filter((item) => !own.has(keyOf(item)) && !(from.has(keyOf(item)) && stable(from.get(keyOf(item))) === stable(item)))
     const firstShared = theirs.findIndex((item) => own.has(keyOf(item)))
     const before = firstShared < 0 ? added : added.filter((item) => theirs.indexOf(item) < firstShared)
-    return [...before, ...kept, ...added.filter((item) => !before.includes(item))]
+    const joined = [...before, ...kept, ...added.filter((item) => !before.includes(item))]
+    return name === 'allergies' ? allergyList(joined) : joined
   }
   return mine
 }
