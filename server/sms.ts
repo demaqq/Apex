@@ -5,7 +5,7 @@
  * - AfroMessage (Ethiopia): https://afromessage.com/developers — POST https://api.afromessage.com/api/send
  * - Africa's Talking: POST https://api.africastalking.com/version1/messaging
  * - Twilio: POST https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json
- * - log: prints to the server log (development).
+ * - log: notes each message in the server log without its text (development).
  */
 import type { ServerConfig } from './config'
 import { clean, HttpError } from './http'
@@ -65,7 +65,8 @@ export async function sendSms(cfg: ServerConfig, rawTo: string, template: Templa
   const message = render(cfg, template, params, origins)
 
   if (cfg.sms === 'log') {
-    console.info(`[sms:log] to ${mask(to)}: ${message}`)
+    // Visit codes and join links work like keys, so the log gets the template and length, never the text.
+    console.info(`[sms:log] to ${mask(to)}: "${template}" message, ${message.length} characters`)
     return { ok: true, provider: 'log', id: `log-${Date.now()}`, to: mask(to) }
   }
 

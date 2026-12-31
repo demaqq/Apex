@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { usePageTitle } from '../lib/hooks'
 import { ArrowLeft, Check, Clock3, KeyRound, Pencil, RefreshCcw, Send } from 'lucide-react'
 import { Link, Navigate, useNavigate } from 'react-router-dom'
 import { Brand, Button, Chip, Panel } from '../components/ui'
@@ -16,6 +17,7 @@ const SIZES: Array<[keyof Plan['size'], string, string]> = [['users', 'Staff who
 
 /** Public page: a clinic or hospital builds its plan, sees the monthly price and applies. No account needed. */
 export default function Plans() {
+  usePageTitle('Plans and pricing')
   const { state, currentRole, applyForPlan, loadPlans } = useHospital()
   const [sending, setSending] = useState(false)
   useEffect(() => { if (CLOUD && !currentRole) loadPlans().catch(() => undefined) }, [currentRole, loadPlans])

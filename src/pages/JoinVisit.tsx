@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { usePageTitle } from '../lib/hooks'
 import { Link, useParams } from 'react-router-dom'
 import { Camera, Mic, MicOff, PhoneOff, Send, ShieldCheck, Video, VideoOff } from 'lucide-react'
 import { Brand, Button } from '../components/ui'
@@ -8,6 +9,7 @@ import { useHospital } from '../store/HospitalStore'
 
 /** Public page for patients: join a video consultation with a visit code. No account, nothing stored on this device. */
 export default function JoinVisit() {
+  usePageTitle('Join a video visit')
   const { code: fromLink } = useParams()
   const { state } = useHospital()
   const [code, setCode] = useState((fromLink ?? '').toUpperCase())
