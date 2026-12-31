@@ -34,7 +34,7 @@ the API checks.
 | `AFROMESSAGE_TOKEN`, `AFROMESSAGE_IDENTIFIER_ID`, `AFROMESSAGE_SENDER` | AfroMessage (Ethiopia). |
 | `AFRICASTALKING_USERNAME`, `AFRICASTALKING_API_KEY`, `AFRICASTALKING_SENDER_ID` | Africa's Talking (`sandbox` username uses their sandbox). |
 | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM` or `TWILIO_MESSAGING_SERVICE_SID` | Twilio. |
-| `SMS_PROVIDER` | Optional: pick one when several are configured, or `log` to print messages to the server log. |
+| `SMS_PROVIDER` | Optional: pick one when several are configured, or `log` to note each message (template and length, not the text) in the server log. |
 | `SMS_ALLOWED_PREFIXES` | Country codes that may receive SMS, default `+251`. |
 | `SMS_LIMIT_PER_NUMBER`, `SMS_LIMIT_PER_IP` | Hourly limits, default 6 per number and 40 per IP address. |
 

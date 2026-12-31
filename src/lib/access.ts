@@ -55,8 +55,6 @@ export function withUnits(departmentId: DepartmentId | undefined, departments: D
   return [departmentId, ...departments.filter((d) => d.parent === departmentId).map((d) => d.id)]
 }
 
-export const parentOf = (departmentId: DepartmentId, departments: Department[]) => departments.find((d) => d.id === departments.find((x) => x.id === departmentId)?.parent)
-
 export function canSeePatient(patient: Patient, viewer: Viewer, referrals: Referral[], theatreCases: TheatreCase[] = [], appointments: Appointment[] = []) {
   if (!viewer.role || !SCOPED_ROLES.includes(viewer.role)) return true
   if (!viewer.department) return true

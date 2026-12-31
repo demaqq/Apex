@@ -4,6 +4,8 @@
 set client_min_messages = notice;
 create schema t;
 grant usage, create on schema t to public;
+-- The test helpers are for every role; the migrations close new functions by default.
+alter default privileges in schema t grant execute on functions to public;
 create function t.ok(p boolean, what text) returns void language plpgsql as $$ begin if p is not true then raise exception 'FAIL: %', what; end if; raise notice 'ok - %', what; end $$;
 create function t.fails(q text, what text, why text default null) returns void language plpgsql as $$
 begin
@@ -132,6 +134,35 @@ select t.ok(r is not null and r #> '{data,application}' is null and r #> '{data,
 select t.ok(t.find(public.pull(0,0),'platformInvoices','NC-1') is null, 'or the platform invoices');
 select t.fails('select public.create_invite(''ST-01'')', 'or hand out sign-in codes', 'Not allowed');
 select t.ok(public.claim('reminder:1') and not public.claim('reminder:1'), 'a reminder is claimed once');
+-- Two computers at once, or one of them offline (review of Dec 30).
+create function t.save(coll text, rid text, d jsonb) returns jsonb language sql as $$ select t.push1(jsonb_build_object('scope','own','collection',coll,'id',rid,'rev',t.find(public.pull(0,0),coll,rid) -> 'rev','data',d)) $$;
+create function t.gone(coll text, rid text) returns jsonb language sql as $$ select t.push1(jsonb_build_object('scope','own','collection',coll,'id',rid,'rev',t.find(public.pull(0,0),coll,rid) -> 'rev','deleted',true)) $$;
+select t.save('orders', 'OR-1', '{"id":"OR-1","patientId":"p1","title":"CBC"}'), t.save('prescriptions', 'RX-1', '{"id":"RX-1","patientId":"p1"}') \g /dev/null
+select t.ok(t.gone('orders', 'OR-1') ->> 'reason' = 'kept for the record' and t.gone('prescriptions', 'RX-1') ->> 'reason' = 'kept for the record', 'orders and prescriptions cannot be deleted');
+select t.ok(t.find(public.pull(0,0),'orders','OR-1') #>> '{data,title}' = 'CBC', 'the order is still there');
+select t.ok(t.save('beds', 'B-1', '{"id":"B-1","state":"Available","patientId":"p1"}') ->> 'status' = 'saved', 'a nurse puts a patient in a bed');
+select t.ok(t.save('beds', 'B-1', '{"id":"B-1","state":"Available","patientId":"p2"}') ->> 'reason' = 'already there', 'a second patient cannot be put in the same bed');
+select t.ok(t.save('beds', 'B-1', '{"id":"B-1","state":"Cleaning"}') ->> 'status' = 'saved', 'the bed is freed');
+select t.ok(t.save('beds', 'B-1', '{"id":"B-1","state":"Available","patientId":"p2"}') ->> 'status' = 'saved', 'then the next patient can have it');
+select t.ok(t.save('invoices', 'INV-1', '{"id":"INV-1","patientId":"p1","items":[{"id":"b1","quantity":1,"unitPrice":320}],"discount":0,"insuranceCovered":0,"status":"Pending","payments":[]}') ->> 'status' = 'saved', 'an invoice of 320');
+select t.ok(t.save('invoices', 'INV-1', '{"id":"INV-1","patientId":"p1","items":[{"id":"b1","quantity":1,"unitPrice":320}],"discount":0,"insuranceCovered":0,"status":"Pending","payments":[{"at":"a1","method":"Cash","amount":100}]}') ->> 'status' = 'saved', 'a part payment is recorded');
+select t.ok(t.save('invoices', 'INV-1', '{"id":"INV-1","patientId":"p1","items":[{"id":"b1","quantity":1,"unitPrice":320}],"discount":0,"insuranceCovered":0,"status":"Paid","payments":[{"at":"a1","method":"Cash","amount":100},{"at":"a2","method":"Cash","amount":320}]}') ->> 'reason' = 'already there', 'a second cashier cannot take the full amount on top of it');
+select t.ok(t.save('invoices', 'INV-1', '{"id":"INV-1","patientId":"p1","items":[{"id":"b1","quantity":1,"unitPrice":320}],"discount":0,"insuranceCovered":0,"status":"Paid","payments":[{"at":"a1","method":"Cash","amount":100},{"at":"a3","method":"Card","amount":220}]}') ->> 'status' = 'saved', 'the rest settles it');
+select t.ok(t.save('invoices', 'INV-1', '{"id":"INV-1","patientId":"p1","items":[{"id":"b1","quantity":1,"unitPrice":320}],"discount":0,"insuranceCovered":0,"status":"Paid","payments":[{"at":"a4","method":"Cash","amount":320}]}') ->> 'reason' = 'already there', 'a paid invoice takes no more payments (an offline cashier comes back)');
+select t.ok(t.save('invoices', 'INV-1', '{"id":"INV-1","patientId":"p1","items":[{"id":"b1","quantity":1,"unitPrice":320}],"discount":0,"insuranceCovered":0,"status":"Paid","payments":[{"at":"a1","method":"Cash","amount":100},{"at":"a3","method":"Card","amount":220}],"receipt":"R-1"}') ->> 'status' = 'saved', 'other changes to a paid invoice are still saved');
+select t.ok(t.save('invoices', 'INV-1', '{"id":"INV-1","patientId":"p1","items":[{"id":"b1","quantity":1,"unitPrice":320}],"discount":0,"insuranceCovered":0,"status":"Paid","payments":[{"at":"a3","method":"Card","amount":220}],"receipt":"R-1"}') ->> 'reason' = 'already there', 'a recorded cash payment cannot be taken off the invoice');
+select t.ok(t.save('invoices', 'INV-1', '{"id":"INV-1","patientId":"p1","items":[{"id":"b1","quantity":1,"unitPrice":320}],"discount":0,"insuranceCovered":0,"status":"Paid","payments":[{"at":"a1","method":"Cash","amount":10},{"at":"a3","method":"Card","amount":220}],"receipt":"R-1"}') ->> 'reason' = 'already there', 'or made smaller');
+select t.ok(t.find(public.pull(0,0),'invoices','INV-1') #>> '{data,payments,0,amount}' = '100', 'the payment is as it was taken');
+select t.ok(t.save('invoices', 'INV-2', '{"id":"INV-2","patientId":"p1","items":[{"id":"b1","quantity":1,"unitPrice":500}],"discount":0,"insuranceCovered":400,"insuranceProvider":"EHIA","status":"Pending","payments":[{"at":"i1","method":"Insurer","amount":400}]}') ->> 'status' = 'saved', 'an insurer settlement is recorded');
+select t.ok(t.save('invoices', 'INV-2', '{"id":"INV-2","patientId":"p1","items":[{"id":"b1","quantity":1,"unitPrice":500}],"discount":0,"insuranceCovered":400,"insuranceProvider":"EHIA","status":"Pending","payments":[{"at":"i1","method":"Insurer","amount":400},{"at":"i2","method":"Insurer","amount":400}]}') ->> 'reason' = 'already there', 'the insurer settles once');
+select t.ok(t.save('invoices', 'INV-3', '{"id":"INV-3","patientId":"p1","items":[{"id":"b1","code":"OR-1","quantity":1,"unitPrice":85}],"discount":0,"insuranceCovered":0,"status":"Pending","payments":[]}') ->> 'status' = 'saved', 'the CBC is billed');
+select t.ok(t.save('invoices', 'INV-4', '{"id":"INV-4","patientId":"p1","items":[{"id":"b2","code":"SV-01","quantity":1,"unitPrice":320},{"id":"b3","code":"OR-1","quantity":1,"unitPrice":85}],"discount":0,"insuranceCovered":0,"status":"Pending","payments":[]}') ->> 'reason' = 'already there', 'a second clerk cannot bill the same CBC again');
+select t.ok(t.find(public.pull(0,0),'invoices','INV-4') is null, 'the second invoice is not kept');
+select t.ok(t.save('invoices', 'INV-5', '{"id":"INV-5","patientId":"p1","items":[{"id":"b4","code":"OR-2","quantity":1,"unitPrice":420}],"discount":0,"insuranceCovered":0,"status":"Pending","payments":[]}') ->> 'status' = 'saved', 'a new order is billed as usual');
+select t.ok(t.gone('invoices', 'INV-1') ->> 'reason' = 'kept for the record', 'invoices cannot be deleted');
+select t.ok(t.find(public.pull(0,0),'invoices','INV-1') #>> '{data,receipt}' = 'R-1', 'the invoice is still there');
+select t.ok(r #>> '{data,onDuty}' = 'true' and r #>> '{data,phone}' is distinct from '+251 900 000 000' and r #>> '{data,pager}' is distinct from 'PG-HACK', 'a colleague''s duty can be set, not their phone or pager') from t.save('staff', 'ST-03', '{"id":"ST-03","name":"Reception","roleId":"receptionist","onDuty":true,"phone":"+251 900 000 000","pager":"PG-HACK"}') r;
+select t.ok(r #>> '{data,phone}' = '+251 911 000 111', 'one''s own phone can be') from t.save('staff', 'ST-02', '{"id":"ST-02","name":"Dr. Hana","roleId":"physician","phone":"+251 911 000 111"}') r;
 reset role;
 
 /* receptionist, administrator, other client */
@@ -181,3 +212,8 @@ select t.ok((select count(*) from private.audit) > 15, 'and it recorded the chan
 set role anon; select set_config('request.headers', '{"x-forwarded-for":"9.9.9.9"}', false) \g /dev/null
 do $$ begin for i in 1..60 loop perform public.application_status('NC-GUESS'); end loop; end $$;
 select t.fails($$select public.application_status('NC-GUESS')$$, 'guessing references is slowed down', 'Too many');
+reset role;
+create function public.t_added_later() returns int language sql as $$ select 1 $$;
+select t.ok(not has_function_privilege('anon', 'public.t_added_later()', 'execute'), 'a function added later is closed to visitors');
+select t.ok(not has_function_privilege('authenticated', 'public.t_added_later()', 'execute'), 'and to signed-in users');
+drop function public.t_added_later();

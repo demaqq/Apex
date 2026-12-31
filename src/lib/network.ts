@@ -3,9 +3,6 @@ import type { Connection, NetworkFacility, NetworkService } from '../types'
 /** Orders sent electronically to a connected facility store `net:<facilityId>` as their provider. */
 export const NET = 'net:'
 export const isElectronic = (providerId?: string) => Boolean(providerId?.startsWith(NET))
-export const facilityOf = (providerId: string | undefined, network: NetworkFacility[]) => providerId?.startsWith(NET) ? network.find((item) => item.id === providerId.slice(NET.length)) : undefined
-
-export const ELECTRONIC_STAGES = ['Sent electronically', 'Received by partner', 'Result returned']
 
 /** Active connections offering a service, with their facility. */
 export function connectedFor(service: NetworkService, connections: Connection[], network: NetworkFacility[]) {
