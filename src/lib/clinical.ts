@@ -158,6 +158,9 @@ const ALLERGY_CLASSES: Record<string, string[]> = {
   sulpha: SULFONAMIDES,
 }
 
+/** True only when every entry says "no known allergies": then there is nothing to warn about. A real allergy next to it (two people recording at once) still shows. */
+export const noKnownAllergies = (allergies: string[]) => allergies.length > 0 && allergies.every((allergy) => /no known/i.test(allergy))
+
 export interface PrescribingWarning { level: 'High' | 'Moderate'; text: string }
 
 /** Allergy, interaction and duplicate-therapy checks for a new medicine. */

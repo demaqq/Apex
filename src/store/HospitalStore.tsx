@@ -10,7 +10,7 @@ import { canAssess, levelOf, professionOf, ROLE_LEVELS } from '../lib/teaching'
 import { createInitialState, defaultSettings, departmentSeed, invoiceTotals, phoneFor, roleProfiles, setSignedInPerson, setVatRate } from '../data'
 import { formatMoney, setCurrency, setExportAudit } from '../lib/format'
 import { onExternalChange, readSecure, writeSecure } from '../lib/secureStore'
-import { chainEvent, clearFailures, clearSessionStart, DEFAULT_SECURITY, markSessionStart, sessionStartedAt, SIGNOUT_REASON_KEY, verifyAccessKey } from '../lib/security'
+import { chainEvent, clearFailures, clearSessionStart, DEFAULT_SECURITY, markSessionStart, SECURITY_LOG_LIMIT, sessionStartedAt, SIGNOUT_REASON_KEY, verifyAccessKey } from '../lib/security'
 import { PRINTOUT } from '../lib/diagnostics'
 import { makeJoinCode } from '../lib/telecall'
 import { appLink, loadIntegrations, sendTemplateSms, type SmsTemplate } from '../lib/integrations'
@@ -579,13 +579,13 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
     setCurrentLevel(level && ROLE_LEVELS[role]?.levels.includes(level) ? level : null)
     markSessionStart()
     clearFailures(role)
-    setState((previous) => ({ ...previous, securityEvents: [chainEvent(previous.securityEvents, { type: 'sign-in', detail: `Signed in${chosen ? ` as ${gradeLabel(chosen, year)}` : level ? ` as ${level}` : ''}${department ? ` · ${department}` : ''}`, actor: roleProfiles[role].name, role }), ...previous.securityEvents].slice(0, 2000) }))
+    setState((previous) => ({ ...previous, securityEvents: [chainEvent(previous.securityEvents, { type: 'sign-in', detail: `Signed in${chosen ? ` as ${gradeLabel(chosen, year)}` : level ? ` as ${level}` : ''}${department ? ` · ${department}` : ''}`, actor: roleProfiles[role].name, role }), ...previous.securityEvents].slice(0, SECURITY_LOG_LIMIT) }))
     setSelectedPatientId(null)
   }, [])
 
   /** Appends to the tamper-evident security log (never through commit, so it can't be undone or merged away). */
   const logSecurity = useCallback((type: SecurityEvent['type'], detail: string, actor?: string, role?: string) => {
-    setState((previous) => ({ ...previous, securityEvents: [chainEvent(previous.securityEvents, { type, detail, actor: actor ?? (currentRole ? roleProfiles[currentRole].name : 'Unknown'), ...(role ?? currentRole ? { role: role ?? currentRole ?? undefined } : {}) }), ...previous.securityEvents].slice(0, 2000) }))
+    setState((previous) => ({ ...previous, securityEvents: [chainEvent(previous.securityEvents, { type, detail, actor: actor ?? (currentRole ? roleProfiles[currentRole].name : 'Unknown'), ...(role ?? currentRole ? { role: role ?? currentRole ?? undefined } : {}) }), ...previous.securityEvents].slice(0, SECURITY_LOG_LIMIT) }))
   }, [currentRole])
 
   /* ---------- Shared system ---------- */
@@ -652,7 +652,7 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
       const me = await cloudSignIn(email, password, remember)
       markSessionStart()
       await openWorkspace(me)
-      setState((previous) => ({ ...previous, securityEvents: [chainEvent(previous.securityEvents, { type: 'sign-in', detail: 'Signed in', actor: roleProfiles[me.role].name, role: me.role }), ...previous.securityEvents] }))
+      setState((previous) => ({ ...previous, securityEvents: [chainEvent(previous.securityEvents, { type: 'sign-in', detail: 'Signed in', actor: roleProfiles[me.role].name, role: me.role }), ...previous.securityEvents].slice(0, SECURITY_LOG_LIMIT) }))
       return null
     } catch (error) {
       await closeWorkspace()
@@ -2075,11 +2075,11 @@ export function HospitalProvider({ children }: { children: ReactNode }) {
     if (!can('stock-receive')) { notify('You need the “receive stock” privilege for this', 'warning'); return }
     commit((previous) => {
       const med = previous.formulary.find((item) => item.id === medicationId)
-      if (!med) return null
+      if (!med || !(amount > 0)) return null
       return { next: { ...previous, formulary: previous.formulary.map((item) => item.id === medicationId ? { ...item, stock: item.stock + amount } : item), stockMovements: [{ id: makeId('SM'), medicationId, at: new Date().toISOString(), by: actor, type: 'Received' as const, quantity: amount, note: 'Quick restock' }, ...previous.stockMovements].slice(0, 300) }, actor, action: `restocked ${med.name} (+${amount} ${med.unit})`, department: 'pharmacy' }
     })
     notify('Stock updated')
-  }, [actorName, commit, notify])
+  }, [actorName, can, commit, notify])
 
   const createStaff = useCallback((input: NewStaff) => {
     if (!can('manage')) { notify('Only the administrator can do this', 'warning'); return }

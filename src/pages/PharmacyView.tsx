@@ -4,7 +4,7 @@ import { AlertTriangle, BadgeCheck, Ban, CalendarX2, ClipboardList, Download, Pa
 import { Badge, Button, Chip, EmptyState, FilterSelect, Metric, Modal, PageHeader, Panel, PersonCell, SearchField, StatusBadge, Tabs } from '../components/ui'
 import { departmentById } from '../data'
 import { downloadCsv, formatCurrency, formatDate, formatDateTime, relativeTime, today } from '../lib/format'
-import { interactionBetween } from '../lib/clinical'
+import { interactionBetween, noKnownAllergies } from '../lib/clinical'
 import { matches, usePatients } from '../lib/hooks'
 import { useHospital } from '../store/HospitalStore'
 import type { FormularyItem, Prescription } from '../types'
@@ -92,7 +92,7 @@ export default function PharmacyView() {
                 <header><b>{rx.id}</b><span className={`rx-priority rx-${rx.priority.toLowerCase()}`}>{rx.priority}</span>{rx.eRx && <span className="erx-tag">{rx.eRx.pharmacy && rx.eRx.pharmacy !== IN_HOUSE ? `e-Rx · sent to ${pharmacyName(rx.eRx.pharmacy, state)}` : 'e-Rx · patient collects'}</span>}<StatusBadge status={rx.status} /></header>
                 {patient && <PersonCell name={patient.name} detail={`${patient.mrn} · ${patient.location}`} onClick={() => setSelectedPatientId(patient.id)} />}
                 {!can('controlled-drugs') && rx.items.some((item) => medication.get(item.medicationId)?.controlled) && <p className="allergy-flag"><ShieldCheck size={13} />Controlled medicine — release needs controlled-drugs authority</p>}
-                {patient && patient.allergies[0] !== 'No known allergies' && <p className="allergy-flag"><AlertTriangle size={13} />Allergies: {patient.allergies.join(', ')}</p>}
+                {patient && !noKnownAllergies(patient.allergies) && <p className="allergy-flag"><AlertTriangle size={13} />Allergies: {patient.allergies.join(', ')}</p>}
                 <ul className="rx-lines">
                   {rx.items.map((item, index) => {
                     const med = medication.get(item.medicationId)

@@ -4,6 +4,7 @@ import { AlertTriangle, Ban, CalendarCheck, CalendarClock, CalendarPlus, Check, 
 import { Button, Chip, DepartmentIcon, EmptyState, FilterSelect, Metric, Modal, PageHeader, Panel, PersonCell, SearchField, StatusBadge, Tabs } from '../components/ui'
 import { departmentById } from '../data'
 import { visitReason } from '../lib/access'
+import { noKnownAllergies } from '../lib/clinical'
 import { downloadCsv, formatDateTime, formatTime, relativeTime, today } from '../lib/format'
 import { matches, useNow, usePatients } from '../lib/hooks'
 import { useHospital } from '../store/HospitalStore'
@@ -201,7 +202,7 @@ function ActiveConsultationPanel({
           <Chip tone="neutral">BP {patient.vitals.bpSys}/{patient.vitals.bpDia}</Chip>
           <Chip tone={patient.vitals.spo2 < 94 ? 'danger' : 'neutral'}>SpO₂ {patient.vitals.spo2}%</Chip>
           <Chip tone="neutral">Temp {patient.vitals.temp.toFixed(1)}°C</Chip>
-          {!patient.allergies.includes('No known allergies') && <Chip tone="warning">Allergy: {patient.allergies.join(', ')}</Chip>}
+          {!noKnownAllergies(patient.allergies) && <Chip tone="warning">Allergy: {patient.allergies.join(', ')}</Chip>}
         </div>
       )}
 

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { usePageTitle } from '../lib/hooks'
 import { Link, useNavigate } from 'react-router-dom'
 import { AlertTriangle, CalendarClock, CalendarPlus, Camera, CheckCircle2, ClipboardList, CreditCard, Download, LogOut, MessageSquareText, Pill, Printer, Send, ShieldCheck, Star, Stethoscope, Timer, UserPlus, Video, X, Zap } from 'lucide-react'
 import { Brand, Button, Chip, DepartmentIcon } from '../components/ui'
@@ -38,6 +39,7 @@ const answeredAll = (values: number[] | undefined, questions: number) => Array.f
 
 /** Patient portal: see a doctor now, book a video visit, pay, fill in the intake, read after-visit summaries and message the clinic. */
 export default function CarePortal() {
+  usePageTitle('Patient portal')
   const { state, requestVideoVisit, openThread } = useHospital()
   const [patientId, setPatientId] = useState<string | null>(readSession)
   const [view, setView] = useState<View>('home')

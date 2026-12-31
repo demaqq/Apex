@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { usePageTitle } from '../lib/hooks'
 import { ArrowRight, Eye, EyeOff, LockKeyhole } from 'lucide-react'
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { Brand, Button } from '../components/ui'
@@ -39,6 +40,7 @@ function PasswordField({ label, value, onChange, autoComplete, hint }: { label: 
 const messageOf = (error: unknown) => error instanceof CloudError ? error.message : 'Something went wrong. Please try again.'
 
 export function CloudLogin() {
+  usePageTitle('Sign in')
   const { currentRole, cloudLogin, leaving, syncStatus } = useHospital()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -76,6 +78,7 @@ export function CloudLogin() {
 
 /** A person turns their one-time code into an account and chooses their own password. */
 export function Welcome() {
+  usePageTitle('Set up your account')
   const { currentRole, cloudLogin } = useHospital()
   const navigate = useNavigate()
   const given = (useLocation().state as { code?: string } | null)?.code ?? ''
@@ -129,6 +132,7 @@ export function Welcome() {
 
 /** Patient pages that only work in the demo so far. */
 export function NotShared() {
+  usePageTitle('Not available here')
   return (
     <Frame>
       <div className="login-card">

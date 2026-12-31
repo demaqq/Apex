@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import QRCode from 'qrcode'
 import { AlertTriangle, BadgeCheck, CheckCircle2, MessageSquareText, PackageCheck, Pill, Plus, Printer, QrCode, ScanLine, Search, ShieldCheck, Trash2, UserCheck } from 'lucide-react'
-import { prescribingWarnings } from '../lib/clinical'
+import { noKnownAllergies, prescribingWarnings } from '../lib/clinical'
 import { isExpired, makeErxCode, normaliseCode, qrPayload, remaining } from '../lib/erx'
 import { formatDate, formatDateTime, relativeTime } from '../lib/format'
 import { useHospital } from '../store/HospitalStore'
@@ -76,7 +76,7 @@ export function EPrescribeModal({ open, onClose, patientId: presetPatient, takeH
             {active.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.mrn}</option>)}
           </select>
         </label>}
-        {patient && <div className="span-2 erx-patient"><b>{patient.name}</b><span>{patient.mrn} · {patient.age} y · {patient.sex}{patient.weightKg ? ` · ${patient.weightKg} kg` : ''}</span>{patient.allergies[0] !== 'No known allergies' && <em><AlertTriangle size={13} />Allergies: {patient.allergies.join(', ')}</em>}</div>}
+        {patient && <div className="span-2 erx-patient"><b>{patient.name}</b><span>{patient.mrn} · {patient.age} y · {patient.sex}{patient.weightKg ? ` · ${patient.weightKg} kg` : ''}</span>{!noKnownAllergies(patient.allergies) && <em><AlertTriangle size={13} />Allergies: {patient.allergies.join(', ')}</em>}</div>}
       </div>
 
       <div className="rx-builder">
@@ -268,7 +268,7 @@ export function CollectModal({ rx, onClose }: { rx: Prescription; onClose: () =>
       {expired && <div className="inline-error"><AlertTriangle size={16} />This e-prescription expired on {formatDate(rx.eRx!.validUntil)}. Ask the prescriber to renew it.</div>}
       {rx.status === 'Pending' && <div className="report-images"><div><b>Not yet verified</b><span>A pharmacist must verify the prescription before it can be handed over.</span></div><Button size="sm" icon={BadgeCheck} onClick={() => setPrescriptionStatus(rx.id, 'Verified')}>Verify now</Button></div>}
       {rx.status === 'Dispensed' && <div className="handover-done"><CheckCircle2 size={22} /><div><b>Already fully collected</b><span>{(rx.collections ?? []).map((c) => `${formatDateTime(c.at)} by ${c.collectedBy === 'Patient' ? 'the patient' : c.collectorName}`).join(' · ')}</span></div></div>}
-      {patient && <div className="erx-patient"><b>{patient.name}</b><span>{patient.mrn} · {patient.age} y · {patient.sex}{patient.phone ? ` · ${patient.phone}` : ''}</span>{patient.allergies[0] !== 'No known allergies' && <em><AlertTriangle size={13} />Allergies: {patient.allergies.join(', ')}</em>}</div>}
+      {patient && <div className="erx-patient"><b>{patient.name}</b><span>{patient.mrn} · {patient.age} y · {patient.sex}{patient.phone ? ` · ${patient.phone}` : ''}</span>{!noKnownAllergies(patient.allergies) && <em><AlertTriangle size={13} />Allergies: {patient.allergies.join(', ')}</em>}</div>}
 
       {canHand && !expired && <>
         <label className="remember-row id-check"><input type="checkbox" checked={idChecked} onChange={(e) => { setIdChecked(e.target.checked); setError('') }} /><ShieldCheck size={15} />Identity checked against ID or hospital card (name and MRN match)</label>

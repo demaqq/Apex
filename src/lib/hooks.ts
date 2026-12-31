@@ -12,6 +12,11 @@ export function useNow(intervalMs = 30_000) {
   return now
 }
 
+/** The browser tab's title on pages outside the staff workspace. Never put a patient's name or record number in it. */
+export function usePageTitle(title: string) {
+  useEffect(() => { document.title = `${title} · Northstar CareOS` }, [title])
+}
+
 /** Patients indexed by id for joining records that store a patientId. */
 export function usePatients() {
   const { state } = useHospital()
